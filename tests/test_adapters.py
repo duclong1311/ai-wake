@@ -1,0 +1,246 @@
+"""Unit tests for Claude, Antigravity, and Codex official CLI adapters."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from wake.adapters.antigravity import AntigravityAdapter, parse_agy_usage_json
+from wake.adapters.claude import ClaudeAdapter
+from wake.adapters.codex import CodexAdapter, parse_codex_app_server_output
+from wake.adapters.runner import CmdOutput, classify_failure, parse_timestamp
+from wake.config import AccountConfig
+
+SAMPLE_AGY_USAGE_JSON = json.dumps(
+    {
+        "status": "SUCCESS",
+        "usage": {"total_tokens": 0},
+        "command": {
+            "name": "usage",
+            "data": {
+                "groups": [
+                    {
+                        "name": "Gemini Models",
+                        "buckets": [
+                            {
+                                "id": "gemini-weekly",
+                                "window": "weekly",
+                                "remaining_fraction": 0.4646,
+                                "reset_time": "2026-12-28T19:00:31Z",
+                            },
+                            {
+                                "id": "gemini-5h",
+                                "window": "5h",
+                                "remaining_fraction": 0.9141,
+                                "reset_time": "2026-12-28T08:12:43Z",
+                            },
+                        ],
+                    },
+                    {
+                        "name": "Claude and GPT models",
+                        "buckets": [
+                            {
+                                "id": "3p-weekly",
+                                "window": "weekly",
+                                "remaining_fraction": 1,
+                            },
+                            {
+                                "id": "3p-5h",
+                                "window": "5h",
+                                "remaining_fraction": 1,
+                            },
+                        ],
+                    },
+                ]
+            },
+        },
+    }
+)
+
+
+def test_parse_agy_usage_json_both_pools() -> None:
+    now = datetime(2026, 12, 28, 6, 0, tzinfo=UTC)
+    snaps = parse_agy_usage_json(
+        SAMPLE_AGY_USAGE_JSON,
+        account_id="agy-main",
+        preferred_pool="gemini",
+        utc_now=now,
+    )
+    assert len(snaps) == 2
+    gem, tp = snaps[0], snaps[1]
+
+    assert gem.model_pool == "gemini"
+    assert gem.five_hour is not None
+    assert gem.five_hour.is_open is True
+    assert gem.five_hour.used_percent == pytest.approx(8.59, abs=0.05)
+    assert gem.weekly is not None
+    assert gem.weekly.used_percent == pytest.approx(53.54, abs=0.05)
+
+    # Unopened 3p pool has remaining_fraction=1 and no reset_time -> is_open=False, used=0%
+    assert tp.model_pool == "3p"
+    assert tp.five_hour is not None
+    assert tp.five_hour.is_open is False
+    assert tp.five_hour.used_percent == 0.0
+
+
+def test_antigravity_invocation_isolation_and_ping(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_run_cli(cmd: list[str], **kwargs: object) -> CmdOutput:
+        captured["cmd"] = cmd
+        captured["env"] = kwargs.get("env")
+        return CmdOutput(
+            exit_code=0,
+            stdout=json.dumps({"status": "SUCCESS", "usage": {"total_tokens": 11}}),
+            stderr="",
+            duration_ms=510,
+        )
+
+    monkeypatch.setattr("wake.adapters.antigravity.run_cli", fake_run_cli)
+    adapter = AntigravityAdapter()
+
+    # 1. Isolated HOME mode (no sudo needed)
+    acc_home = AccountConfig(
+        id="agy-p1", tool="antigravity", home=tmp_path / "agy-home", model_pool="3p"
+    )
+    res = adapter.send_ping(acc_home)
+    assert res.ok is True
+    assert res.tokens_used == 11
+    cmd = captured["cmd"]
+    assert isinstance(cmd, list)
+    assert "--no-server" in cmd
+    assert "claude-sonnet-5-5-low" in cmd
+    env = captured["env"]
+    assert isinstance(env, dict)
+    assert env["HOME"] == str(tmp_path / "agy-home")
+
+    # 2. OS user isolation mode (sudo -n -u <os_user> -H)
+    acc_os = AccountConfig(id="agy-os", tool="antigravity", os_user="agy2", model_pool="gemini")
+    adapter.check_auth(acc_os)
+    os_cmd = captured["cmd"]
+    assert isinstance(os_cmd, list)
+    assert os_cmd[:5] == ["sudo", "-n", "-u", "agy2", "-H"]
+
+
+def test_claude_adapter_strips_api_keys_avoids_bare_and_reads_statusline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-should-be-stripped")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "tok-should-be-stripped")
+
+    limits_dir = tmp_path / "claude-limits"
+    limits_dir.mkdir()
+    now = datetime(2026, 12, 28, 7, 0, tzinfo=UTC)
+    reset_5h = int((now + timedelta(hours=3)).timestamp())
+    reset_7d = int((now + timedelta(days=4)).timestamp())
+    (limits_dir / "claude-1.json").write_text(
+        json.dumps(
+            {
+                "rate_limits": {
+                    "five_hour": {"used_percentage": 32.5, "resets_at": reset_5h},
+                    "seven_day": {"used_percentage": 61.0, "resets_at": reset_7d},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    adapter = ClaudeAdapter(claude_limits_dir=limits_dir)
+    acc = AccountConfig(id="claude-1", tool="claude", home=tmp_path / "claude-home")
+
+    snaps = adapter.read_limits(acc, now=now)
+    assert len(snaps) == 1
+    assert snaps[0].five_hour is not None
+    assert snaps[0].five_hour.used_percent == 32.5
+    assert snaps[0].five_hour.is_open is True
+    assert snaps[0].weekly is not None
+    assert snaps[0].weekly.used_percent == 61.0
+
+    # When read after 5h window expired, 5h resets to 0% & closed while weekly stays active
+    snaps_later = adapter.read_limits(acc, now=now + timedelta(hours=4))
+    assert snaps_later[0].five_hour is not None
+    assert snaps_later[0].five_hour.is_open is False
+    assert snaps_later[0].five_hour.used_percent == 0.0
+
+    # Verify ping command strips API keys and NEVER uses --bare
+    captured: dict[str, object] = {}
+
+    def fake_run_cli(cmd: list[str], **kwargs: object) -> CmdOutput:
+        captured["cmd"] = cmd
+        captured["env"] = kwargs.get("env")
+        return CmdOutput(
+            exit_code=0,
+            stdout=json.dumps({"usage": {"input_tokens": 5, "output_tokens": 2}}),
+            stderr="",
+            duration_ms=650,
+        )
+
+    monkeypatch.setattr("wake.adapters.claude.run_cli", fake_run_cli)
+    ping = adapter.send_ping(acc)
+    assert ping.ok is True
+    assert ping.tokens_used == 7
+    cmd = captured["cmd"]
+    assert isinstance(cmd, list)
+    assert "--bare" not in cmd
+    env = captured["env"]
+    assert isinstance(env, dict)
+    assert "ANTHROPIC_API_KEY" not in env
+    assert "ANTHROPIC_AUTH_TOKEN" not in env
+    assert env["CLAUDE_CONFIG_DIR"] == str(tmp_path / "claude-home")
+
+
+def test_codex_app_server_parser_and_missing_binary(tmp_path: Path) -> None:
+    now = datetime(2026, 12, 28, 7, 0, tzinfo=UTC)
+    rpc_out = "\n".join(
+        [
+            json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"serverInfo": {"name": "codex"}}}),
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "result": {
+                        "rateLimits": {
+                            "primary": {
+                                "usedPercent": 45.0,
+                                "resetsAt": (now + timedelta(hours=2)).isoformat(),
+                            },
+                            "secondary": {
+                                "usedPercent": 70.0,
+                                "resetsAt": (now + timedelta(days=3)).isoformat(),
+                            },
+                        }
+                    },
+                }
+            ),
+        ]
+    )
+    snap = parse_codex_app_server_output(rpc_out, account_id="codex-1", utc_now=now)
+    assert snap is not None
+    assert snap.five_hour is not None
+    assert snap.five_hour.used_percent == 45.0
+    assert snap.weekly is not None
+    assert snap.weekly.used_percent == 70.0
+
+    adapter = CodexAdapter(binary="nonexistent-codex-bin-xyz")
+    acc = AccountConfig(id="codex-1", tool="codex", home=tmp_path / "codex-home")
+    auth = adapter.check_auth(acc)
+    assert auth.logged_in is False
+    assert auth.error == "binary_not_found:nonexistent-codex-bin-xyz"
+
+
+def test_runner_error_classification_and_timestamps() -> None:
+    rate_out = CmdOutput(exit_code=1, stdout="", stderr="Error: 5-hour usage limit reached", duration_ms=200)
+    is_rate, is_net, _ = classify_failure(rate_out)
+    assert is_rate is True and is_net is False
+
+    net_out = CmdOutput(exit_code=1, stdout="", stderr="ECONNRESET: connection reset by peer", duration_ms=200)
+    is_rate2, is_net2, _ = classify_failure(net_out)
+    assert is_rate2 is False and is_net2 is True
+
+    assert parse_timestamp(1798448400) is not None
+    assert parse_timestamp("2026-12-28T08:12:43Z") is not None

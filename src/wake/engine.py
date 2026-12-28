@@ -325,6 +325,22 @@ class WakeEngine:
             )
             return
 
+        if auth.expires_at is not None and (auth.expires_at - utc_now) <= timedelta(hours=48):
+            hours_left = max(0.1, (auth.expires_at - utc_now).total_seconds() / 3600.0)
+            summary.alerts_emitted += self._emit_once(
+                alert_key=f"auth_expiring:{account.id}:{local_now.date().isoformat()}",
+                event=AlertEvent(
+                    kind="auth_expiring_soon",
+                    account_id=account.id,
+                    title=f"[Auth Warning] {account.id} sắp hết hạn đăng nhập",
+                    message=(
+                        f"Phiên đăng nhập của {account.id} ({account.tool}) sẽ hết hạn sau "
+                        f"~{hours_left:.1f}h. Hãy đăng nhập lại sớm để không lỡ lịch wake up."
+                    ),
+                ),
+                utc_now=utc_now,
+            )
+
         # Step 6: Acquire per-account lock, send minimal ping, record run, and post-verify
         try:
             with acquire_account_lock(self.locks_dir, account.id):
