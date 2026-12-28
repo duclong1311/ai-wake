@@ -14,41 +14,61 @@ Open-source multi-account **5-hour quota wake-up scheduler**, **Telegram quota a
 
 ## Why `ai-wake`?
 
-Subscription coding agents with a rolling **5-hour quota window** start their 5-hour countdown on your **first prompt**. Starting your window at `09:00` when you sit down to work often leaves you rate-limited mid-morning and mid-afternoon—whereas sending a 1-token wake ping at an optimal early time (e.g. `06:30`) aligns resets right when your active session exhausts a window, unlocking **+1 to +2 extra working hours per day** without increasing weekly spend.
+Subscription coding agents with a rolling **5-hour quota window** start their 5-hour countdown on your **first prompt**. Opening your first window at `09:00` when you sit down to work often leaves you rate-limited mid-morning and mid-afternoon—whereas sending a 1-token wake ping at an optimal early time (e.g., `06:30`) aligns resets right when your active coding session exhausts a window, unlocking **+1 to +2 extra working hours per day** without increasing weekly spend.
 
-At the same time, **weekly quota is the real ceiling**—waking blindly every 5 hours will burn through your weekly allowance in 2 days. `ai-wake` solves both sides:
+At the same time, **weekly quota is the real ceiling**—waking blindly every 5 hours burns through your weekly allowance in 1–2 days. `ai-wake` solves both sides:
 
-- **Simulation-Based Wake Optimizer:** Simulates every candidate start time in 5-minute steps (`04:00` → work start) against your actual `work` intervals and `burn_hours` to maximize active unblocked minutes (and sends **zero pings** when waking gives no benefit).
-- **Weekly Quota Guard & Under-Use Warnings:**
-  - Automatically pauses wake-ups when weekly remaining quota drops below `weekly_floor_percent` (default `15%`).
-  - Sends **Telegram Bot** warnings when you have large unused weekly quota remaining `48h` / `24h` before weekly reset so you can put spare capacity to work before it expires.
-  - Supports `mode: monitor_only` for plans without a 5h window (e.g., Codex Pro, Claude Ultra, Antigravity AI Plus) so all accounts still appear on one dashboard.
-- **Unified Multi-Account Dashboard (`wake status` & `wake serve`):** Track 5h reset countdowns and weekly usage bars across all your personal & work accounts (including separate `gemini` and `3p` model pools for Antigravity).
+| Continuous hours to exhaust one 5h window (`burn_hours`) | Without `ai-wake` *(09:00–12:00, 13:30–18:00)* | Optimal simulated wake schedule (`wake plan`) | Gained active hours |
+| --- | --- | --- | --- |
+| **2.0 h** | 4.0 h | **6.0 h** (`06:00, 11:00, 16:00`) | **+2.0 h / day** |
+| **2.5 h** | 5.0 h | **6.5 h** (`06:30, 11:30, 16:30`) | **+1.5 h / day** |
+| **3.0 h** | 6.0 h | **7.0 h** (`07:00, 12:00, 17:00`) | **+1.0 h / day** |
+| **3.5 h** | 7.0 h | **7.5 h** (`07:00, 12:00, 17:00`) | **+0.5 h / day** |
+| **4.0 h** | 7.5 h | **7.5 h** *(0 pings — automatically sends nothing)* | Optimal as-is |
 
 ---
 
-## Security & Terms Boundaries
+## Architecture
 
-See [SECURITY.md](SECURITY.md) for full details:
+`ai-wake` runs as a short stateless minute-tick triggered by your OS timer (no heavy background daemon required for scheduling), backed by SQLite (`WAL` mode) and per-account cross-platform `filelock` isolation:
 
-- **Official CLIs only** — invokes unmodified `claude`, `codex`, and `agy` binaries locally.
-- **Zero token copying** — never reads, extracts, or forwards OAuth tokens or keychains; `accounts.yaml` rejects any secret-like fields (`api_key`, `token`, `password`).
-- **API-key safety** — strips `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, and `CODEX_API_KEY` on wake pings so subscription windows open cleanly instead of billing pay-as-you-go API keys.
-- **Per-account concurrency locks** — non-blocking `filelock` per account prevents overlapping token refreshes.
+```mermaid
+flowchart TD
+    Timer["OS Timer (systemd / launchd)"] -->|"wake tick (every 1m)"| Engine["WakeEngine (6-step guard + retry)"]
+    Config["accounts.yaml (no secrets)"] --> Engine
+    Engine <--> DB[("SQLite WAL (windows, slots, runs)")]
+    Engine --> Notifier["Telegram Bot & Desktop Alerts"]
+    DB --> Web["Web Dashboard (wake serve :8787)"]
+
+    Engine -->|"CLAUDE_CONFIG_DIR"| Claude["Claude Code (claude -p / auth status)"]
+    Engine -->|"CODEX_HOME"| Codex["Codex (codex exec / app-server)"]
+    Engine -->|"Isolated HOME --no-server"| Agy["Antigravity (agy -p / agy usage --json)"]
+```
+
+### 6-Step Pre-Send Guard Pipeline
+Before sending any wake ping, `wake tick` checks in strict order:
+1. **Workday & Mode Check:** Skips disabled accounts, off-days, and `mode: monitor_only` accounts.
+2. **Sleep Catch-Up Guard:** If delayed `> catchup_minutes` (default `30m`), skips the stale slot and re-simulates the remaining work day.
+3. **Active 5h Window Check:** Skips if a 5h window is already open (or reschedules to `resets_at + 1m` if `< 10m` left).
+4. **Weekly Floor Guard:** Pauses wake-ups and alerts Telegram when weekly remaining drops below `weekly_floor_percent` (default `15%`).
+5. **Zero-Token Auth Check:** Verifies login validity (and warns 48h *before* session expiry when `loginExpiresAt` is available).
+6. **Per-Account Lock & Minimal Ping:** Acquires non-blocking `filelock`, strips pay-as-you-go API key env vars (`ANTHROPIC_API_KEY`, `CODEX_API_KEY`), sends a 1-token prompt, verifies the new 5h window, and retries transient network errors up to 5 times within 30 minutes.
 
 ---
 
 ## Supported Agents & Isolation
 
-| Agent | Plans Benefiting from 5h Wake | Profile Isolation | Auth & Quota Mechanism |
-| --- | --- | --- | --- |
-| **Claude Code** (`claude`) | Pro, Max, Team *(Ultra: `monitor_only`)* | `CLAUDE_CONFIG_DIR` per account | `claude auth status` + passive `statusLine` JSON hook |
-| **Codex** (`codex`) | Plus, Business Standard *(Pro: `monitor_only`)* | `CODEX_HOME` per account | `codex exec` + `codex app-server` (`account/rateLimits/read`) |
-| **Antigravity** (`agy`) | Google AI Pro, AI Ultra, Team *(Free/Plus: `monitor_only`)* | Isolated `HOME` + `--no-server` *(or optional `os_user`)* | `agy login --status` + zero-token `agy usage --json` (`gemini` & `3p` pools) |
+| Agent | Plans Benefiting from 5h Wake | Plans Best on `mode: monitor_only` | Profile Isolation | Auth & Quota Mechanism |
+| --- | --- | --- | --- | --- |
+| **Claude Code** (`claude`) | Pro, Max, Team | Ultra | `CLAUDE_CONFIG_DIR` per account | `claude auth status` + passive `statusLine` JSON hook |
+| **Codex** (`codex`) | Plus, Business Standard | Pro, Business Premium *(weekly only)* | `CODEX_HOME` per account | `codex exec` + `codex app-server` (`account/rateLimits/read`) |
+| **Antigravity** (`agy`) | Google AI Pro, AI Ultra, Team | Free, AI Plus *(weekly only)* | Isolated `HOME` + `--no-server` *(or `os_user`)* | `agy login --status` + zero-token `agy usage --json` (`gemini` & `3p` pools) |
 
 ---
 
-## Quickstart
+## Installation & Quickstart
+
+### 1. Install `ai-wake`
 
 ```bash
 git clone https://github.com/duclong1311/ai-wake.git
@@ -56,45 +76,102 @@ cd ai-wake
 
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e ".[dev]"
-
-# Preview simulated optimal wake-up times for your schedule
-wake plan -c accounts.example.yaml
-
-# Check current quota status table
-wake status -c accounts.example.yaml
+pip install -e .
 ```
 
-### Configuration (`accounts.yaml`)
-
-Copy [`accounts.example.yaml`](accounts.example.yaml) to `~/.config/ai-wake/accounts.yaml` and sign in once per profile using the vendor's official CLI:
+### 2. Configure `accounts.yaml` & `.env`
 
 ```bash
-# Claude Code profile sign-in
+mkdir -p ~/.config/ai-wake
+cp accounts.example.yaml ~/.config/ai-wake/accounts.yaml
+cp .env.example ~/.config/ai-wake/.env
+```
+
+Edit `~/.config/ai-wake/accounts.yaml` with your accounts, work hours, and `burn_hours` (never put passwords or tokens in `accounts.yaml`). Optionally add `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` to `~/.config/ai-wake/.env`.
+
+### 3. Sign In Once per Isolated Profile (Official CLIs)
+
+```bash
+# Claude Code accounts
 CLAUDE_CONFIG_DIR=~/.wake/claude/personal claude auth login --claudeai
+CLAUDE_CONFIG_DIR=~/.wake/claude/work claude auth login --claudeai
 
-# Antigravity profile sign-in (works over headless SSH via --no-browser)
+# Install passive Claude statusLine quota hooks into each Claude profile
+wake install-claude-hooks
+
+# Antigravity accounts (--no-browser works seamlessly over headless SSH!)
 HOME=~/.wake/agy/personal agy login --no-browser
+HOME=~/.wake/agy/work agy login --no-browser
 
-# Codex profile sign-in
+# Codex accounts (if used)
 CODEX_HOME=~/.wake/codex/work codex login
 ```
 
----
-
-## Platform Support
-
-- **Tier 1 (Officially supported & tested):** **Linux / Ubuntu** via `systemd` user timer (`scripts/systemd/`). Since Linux `systemd` timers do not wake a sleeping laptop, running on an always-on lightweight Ubuntu VPS (paired with **Tailscale** or SSH tunneling for private dashboard access) or a home mini-PC/Raspberry Pi is recommended.
-- **Tier 2 (Cross-platform Python core / community templates):** **macOS** (`scripts/launchd/` + `pmset`) and **Windows** (Task Scheduler *Wake to run*). Pull requests for native OS service installers are welcome.
-
----
-
-## Development
+### 4. Verify & Preview Schedule (0 Tokens)
 
 ```bash
-ruff check src tests
-pytest -v -W error --cov=wake
+# Preview optimal simulated wake-up times
+wake plan
+
+# Test auth & quota reading (add --notify to test Telegram, --send for a live 1-token ping)
+wake test agy-personal-gemini --notify
+
+# Refresh all CLI quotas and print terminal table
+wake refresh
 ```
+
+### 5. Launch the Unified Web Usage Dashboard
+
+```bash
+wake serve
+# Open http://127.0.0.1:8787
+```
+
+---
+
+## Always-On Deployment: Ubuntu VPS + Tailscale (Recommended for Linux)
+
+Because Linux `systemd` timers do not wake a suspended laptop from sleep, running `ai-wake` on a small always-on Ubuntu VPS (1 vCPU, 1 GB RAM — e.g. Oracle Cloud Always Free, Hetzner, DigitalOcean, Lightsail) or a home Raspberry Pi/mini-PC guarantees early-morning wake pings fire on time while keeping all tokens strictly local to the machine running the official CLIs.
+
+1. **Install official CLIs (`claude`, `agy`, `codex`) and `ai-wake`** on the Ubuntu VPS and sign in once per profile via SSH (`agy login --no-browser` supports copy-paste OAuth in headless terminals).
+2. **Install [Tailscale](https://tailscale.com/)** on the VPS and your laptop/phone so you can view the dashboard privately without opening any public firewall port:
+   ```bash
+   # In ~/.config/ai-wake/.env, bind the dashboard strictly to your private Tailscale IP:
+   AI_WAKE_DASHBOARD_HOST=100.x.y.z
+   AI_WAKE_DASHBOARD_PORT=8787
+   ```
+3. **Install & enable `systemd` user timer + web dashboard service:**
+   ```bash
+   wake install-systemd --enable
+
+   # Crucial on headless VPS: keep user systemd timers running after SSH logout
+   sudo loginctl enable-linger "$USER"
+   ```
+4. Access your unified 5h & weekly usage dashboard anytime at `http://100.x.y.z:8787` and receive automatic **Quota Guard** & **Weekly Spare Quota (Under-use)** alerts in Telegram.
+
+---
+
+## CLI Reference
+
+| Command | Description |
+| --- | --- |
+| `wake plan [--date YYYY-MM-DD]` | Simulate and display optimal wake-up slots and gained active hours |
+| `wake tick` | Run the 1-minute orchestration check across due slots and under-use alerts |
+| `wake status [--json]` | Print cached 5h & weekly quota usage and reset countdowns |
+| `wake refresh [--json]` | Actively poll CLIs (0 tokens) and display updated quota table |
+| `wake test <account_id> [--notify] [--send]` | Verify profile login, quota read, Telegram bot, or live wake ping |
+| `wake serve [--host HOST] [--port PORT]` | Start the unified Web Usage Dashboard (default `127.0.0.1:8787`) |
+| `wake install-claude-hooks [--force]` | Install passive `statusLine` quota capture hooks into Claude profiles |
+| `wake install-systemd [--enable] [--no-web]` | Generate (and optionally enable) Linux `systemd` user timer & web service |
+
+---
+
+## Platform Support & Contributing
+
+- **Tier 1 (Officially supported & tested):** **Linux / Ubuntu** (`systemd` user timer & dashboard service).
+- **Tier 2 (Cross-platform Python core / community templates):** **macOS** (`scripts/launchd/` + `pmset`) and **Windows** (Task Scheduler *Wake to run*).
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup and guidelines, and [SECURITY.md](SECURITY.md) for security & Terms-of-Service boundaries.
 
 ## License
 

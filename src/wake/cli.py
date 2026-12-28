@@ -14,6 +14,7 @@ from wake.adapters import build_default_adapters
 from wake.config import AppConfig, ConfigError, RuntimeSettings, load_config, load_runtime_settings
 from wake.db import AccountLockBusyError, StateDB, WindowRecord, acquire_account_lock
 from wake.engine import AlertEvent, WakeEngine
+from wake.installer import install_claude_hooks, install_systemd_units
 from wake.notifier import TelegramNotifier, build_notifier
 from wake.scheduler import plan_account_day
 from wake.web import create_app
@@ -74,6 +75,33 @@ def build_parser() -> argparse.ArgumentParser:
         "--notify",
         action="store_true",
         help="Send a test alert to configured Telegram Bot",
+    )
+
+    hooks_p = sub.add_parser(
+        "install-claude-hooks",
+        parents=[common],
+        help="Install passive statusLine quota hooks into configured Claude profile directories",
+    )
+    hooks_p.add_argument(
+        "--force",
+        action="store_true",
+        help="Overwrite existing custom statusLine setting if already present",
+    )
+
+    sysd_p = sub.add_parser(
+        "install-systemd",
+        parents=[common],
+        help="Generate (and optionally enable) Linux systemd user timer & dashboard service",
+    )
+    sysd_p.add_argument(
+        "--enable",
+        action="store_true",
+        help="Also run `systemctl --user daemon-reload && enable --now`",
+    )
+    sysd_p.add_argument(
+        "--no-web",
+        action="store_true",
+        help="Skip generating ai-wake-web.service",
     )
 
     return parser
@@ -378,6 +406,40 @@ def _cmd_serve(
     return 0
 
 
+def _cmd_install_claude_hooks(config_override: str | None, *, force: bool = False) -> int:
+    settings = load_runtime_settings(config_override=config_override)
+    app_cfg = load_config(settings.config_path)
+    results = install_claude_hooks(app_cfg, settings, force=force)
+    if not results:
+        print("No Claude accounts configured in accounts.yaml.")
+        return 0
+    for r in results:
+        print(f"  - {r.account_id:<22} {r.status:<16} ({r.settings_path})")
+    return 0
+
+
+def _cmd_install_systemd(
+    config_override: str | None, *, enable: bool = False, include_web: bool = True
+) -> int:
+    settings = load_runtime_settings(config_override=config_override)
+    written = install_systemd_units(
+        settings,
+        include_web=include_web,
+        enable_now=enable,
+    )
+    print("Generated systemd user units:")
+    for p in written:
+        print(f"  - {p}")
+    if enable:
+        print("Enabled & started ai-wake.timer" + (" and ai-wake-web.service." if include_web else "."))
+    else:
+        print("\nTo activate:")
+        print("  systemctl --user daemon-reload")
+        print("  systemctl --user enable --now ai-wake.timer" + (" ai-wake-web.service" if include_web else ""))
+    print("Tip (Always-on VPS): run `sudo loginctl enable-linger $USER` so timers keep running after SSH logout.")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -400,6 +462,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         if args.command == "serve":
             return _cmd_serve(config_arg, args.host, args.port)
+        if args.command == "install-claude-hooks":
+            return _cmd_install_claude_hooks(config_arg, force=bool(args.force))
+        if args.command == "install-systemd":
+            return _cmd_install_systemd(
+                config_arg,
+                enable=bool(args.enable),
+                include_web=not bool(args.no_web),
+            )
         return 0
     except ConfigError as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
