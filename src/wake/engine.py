@@ -1,0 +1,517 @@
+"""Core minute-by-minute orchestration engine: 6-step check pipeline, retries, and alerts."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Literal, Protocol
+
+from wake.adapters.base import ToolType, WakeAdapter
+from wake.config import AccountConfig, AppConfig
+from wake.db import AccountLockBusyError, SlotRecord, StateDB, WindowRecord, acquire_account_lock
+from wake.scheduler import compute_remaining_work_hours, plan_account_day
+
+AlertKind = Literal[
+    "weekly_floor_reached",
+    "weekly_underuse",
+    "auth_expired",
+    "auth_expiring_soon",
+    "ping_failed",
+    "window_opened",
+]
+
+MAX_RETRIES = 5
+RETRY_INTERVAL = timedelta(minutes=5)
+RETRY_WINDOW = timedelta(minutes=30)
+NEAR_RESET_THRESHOLD = timedelta(minutes=10)
+WINDOW_DURATION = timedelta(hours=5)
+CLI_VERIFY_TOLERANCE = timedelta(minutes=20)
+
+
+@dataclass(frozen=True, slots=True)
+class AlertEvent:
+    """Structured notification event emitted by the engine."""
+
+    kind: AlertKind
+    account_id: str
+    title: str
+    message: str
+    metadata: dict[str, object] = field(default_factory=dict)
+
+
+class AlertSink(Protocol):
+    """Notification sink interface (implemented by Telegram / desktop notifier)."""
+
+    def send(self, event: AlertEvent) -> None: ...
+
+
+class NullAlertSink:
+    """Default no-op alert sink when no notifier is configured."""
+
+    def send(self, event: AlertEvent) -> None:
+        return None
+
+
+@dataclass(slots=True)
+class TickSummary:
+    """Summary of actions performed during a single `wake tick` invocation."""
+
+    evaluated_slots: int = 0
+    sent: int = 0
+    skipped: int = 0
+    failed: int = 0
+    retried: int = 0
+    rescheduled: int = 0
+    locked_busy: int = 0
+    alerts_emitted: int = 0
+
+
+class WakeEngine:
+    """Stateless-per-tick orchestrator driving adapters, SQLite state, and alerts."""
+
+    def __init__(
+        self,
+        *,
+        config: AppConfig,
+        db: StateDB,
+        adapters: dict[ToolType, WakeAdapter],
+        locks_dir: str | Path,
+        alert_sink: AlertSink | None = None,
+    ) -> None:
+        self.config = config
+        self.db = db
+        self.adapters = adapters
+        self.locks_dir = Path(locks_dir).expanduser()
+        self.alert_sink: AlertSink = alert_sink or NullAlertSink()
+
+    def ensure_daily_slots(self, now: datetime | None = None) -> None:
+        """Create today's scheduled slots for any account that does not have slots yet."""
+        ts = (now or datetime.now(UTC)).astimezone(self.config.timezone)
+        work_date_str = ts.date().isoformat()
+
+        for account in self.config.accounts:
+            if not account.enabled or account.mode == "monitor_only":
+                continue
+            existing = self.db.get_slots_for_date(account.id, work_date_str)
+            if existing:
+                continue
+            plan = plan_account_day(account, ts.date())
+            if plan.slot_minutes:
+                planned_dts = [
+                    dt.astimezone(UTC)
+                    for dt in plan.to_datetimes(ts.date(), self.config.timezone)
+                ]
+                self.db.replace_pending_slots(
+                    account_id=account.id,
+                    work_date=work_date_str,
+                    planned_times=planned_dts,
+                    now=ts.astimezone(UTC),
+                )
+
+    def tick(self, now: datetime | None = None) -> TickSummary:
+        """Execute one minute-tick across all configured accounts."""
+        utc_now = (now or datetime.now(UTC)).astimezone(UTC)
+        self.ensure_daily_slots(utc_now)
+
+        summary = TickSummary()
+        accounts_by_id = {acc.id: acc for acc in self.config.accounts}
+
+        for slot in self.db.get_due_slots(utc_now):
+            account = accounts_by_id.get(slot.account_id)
+            if account is None:
+                self.db.update_slot(
+                    slot.id, status="skipped", reason="unknown_account", now=utc_now
+                )
+                summary.skipped += 1
+                continue
+
+            summary.evaluated_slots += 1
+            self._process_due_slot(account, slot, utc_now, summary)
+
+        # Evaluate weekly under-utilization warnings across all enabled accounts (incl. monitor_only)
+        for account in self.config.accounts:
+            if not account.enabled:
+                continue
+            win = self.db.get_window(account.id, account.model_pool)
+            if win is not None:
+                summary.alerts_emitted += self._check_underuse_warning(account, win, utc_now)
+
+        return summary
+
+    def refresh_all_limits(self, now: datetime | None = None) -> list[WindowRecord]:
+        """Actively read quota limits from CLIs for all enabled accounts."""
+        utc_now = (now or datetime.now(UTC)).astimezone(UTC)
+        for account in self.config.accounts:
+            if not account.enabled:
+                continue
+            adapter = self.adapters.get(account.tool)
+            if adapter is None:
+                continue
+            self._refresh_account_limits(account, adapter, utc_now)
+        return self.db.list_windows()
+
+    def _refresh_account_limits(
+        self, account: AccountConfig, adapter: WakeAdapter, utc_now: datetime
+    ) -> WindowRecord | None:
+        try:
+            snapshots = adapter.read_limits(account)
+        except (OSError, RuntimeError, ValueError):
+            snapshots = []
+
+        for snap in snapshots:
+            # Preserve an active estimated 5h window if CLI hasn't reported one yet (e.g. Claude)
+            existing = self.db.get_window(snap.account_id, snap.model_pool)
+            if (
+                snap.five_hour is None
+                and existing is not None
+                and existing.source == "estimated"
+                and existing.resets_at is not None
+                and existing.resets_at > utc_now
+            ):
+                self.db.upsert_window(
+                    account_id=snap.account_id,
+                    model_pool=snap.model_pool,
+                    opened_at=existing.opened_at,
+                    resets_at=existing.resets_at,
+                    used_percent=existing.used_percent,
+                    weekly_used_percent=snap.weekly.used_percent if snap.weekly else None,
+                    weekly_resets_at=snap.weekly.resets_at if snap.weekly else None,
+                    source="estimated",
+                    now=utc_now,
+                )
+            else:
+                self.db.save_limit_snapshot(snap, now=utc_now)
+
+        return self.db.get_window(account.id, account.model_pool)
+
+    def _process_due_slot(
+        self,
+        account: AccountConfig,
+        slot: SlotRecord,
+        utc_now: datetime,
+        summary: TickSummary,
+    ) -> None:
+        local_now = utc_now.astimezone(self.config.timezone)
+
+        # Step 1: Account disabled, monitor_only, or today is not a scheduled work day
+        if (
+            not account.enabled
+            or account.mode == "monitor_only"
+            or local_now.date().weekday() not in account.days
+        ):
+            self.db.update_slot(
+                slot.id,
+                status="skipped",
+                reason="off_day_or_disabled",
+                clear_next_retry=True,
+                now=utc_now,
+            )
+            summary.skipped += 1
+            return
+
+        # Step 2: Delayed past catchup_minutes (e.g. machine just woke from sleep) -> skip & replan
+        if slot.retry_count == 0 and (utc_now - slot.planned_at) > timedelta(
+            minutes=account.catchup_minutes
+        ):
+            self.db.update_slot(
+                slot.id,
+                status="skipped",
+                reason="missed_catchup",
+                clear_next_retry=True,
+                now=utc_now,
+            )
+            summary.skipped += 1
+            self._replan_remaining_day(account, local_now, utc_now)
+            return
+
+        adapter = self.adapters.get(account.tool)
+        if adapter is None:
+            self.db.update_slot(
+                slot.id,
+                status="failed",
+                reason=f"missing_adapter:{account.tool}",
+                clear_next_retry=True,
+                now=utc_now,
+            )
+            summary.failed += 1
+            return
+
+        # Refresh quota snapshot before checking Steps 3 & 4
+        win = self._refresh_account_limits(account, adapter, utc_now)
+
+        # Step 3: 5-hour window is currently open
+        if win is not None and win.resets_at is not None and win.resets_at > utc_now:
+            remaining_time = win.resets_at - utc_now
+            if remaining_time <= NEAR_RESET_THRESHOLD:
+                new_time = win.resets_at + timedelta(minutes=1)
+                if not self._has_nearby_pending_slot(account.id, slot.work_date, slot.id, new_time):
+                    self.db.update_slot(
+                        slot.id,
+                        status="pending",
+                        planned_at=new_time,
+                        reason="rescheduled_after_reset",
+                        clear_next_retry=True,
+                        now=utc_now,
+                    )
+                    summary.rescheduled += 1
+                    return
+            self.db.update_slot(
+                slot.id,
+                status="skipped",
+                reason="window_already_open",
+                clear_next_retry=True,
+                now=utc_now,
+            )
+            summary.skipped += 1
+            return
+
+        # Step 4: Weekly remaining quota below floor (default < 15%)
+        if win is not None and win.weekly_used_percent is not None:
+            weekly_remaining = max(0.0, 100.0 - win.weekly_used_percent)
+            if weekly_remaining < account.weekly_floor_percent:
+                self.db.update_slot(
+                    slot.id,
+                    status="skipped",
+                    reason=f"weekly_floor_reached:{weekly_remaining:.1f}%",
+                    clear_next_retry=True,
+                    now=utc_now,
+                )
+                summary.skipped += 1
+                cycle_tag = (
+                    win.weekly_resets_at.date().isoformat()
+                    if win.weekly_resets_at
+                    else local_now.date().isoformat()
+                )
+                summary.alerts_emitted += self._emit_once(
+                    alert_key=f"weekly_floor:{account.id}:{cycle_tag}",
+                    event=AlertEvent(
+                        kind="weekly_floor_reached",
+                        account_id=account.id,
+                        title=f"[Quota Guard] {account.id} chạm ngưỡng tuần",
+                        message=(
+                            f"Hạn mức tuần của {account.id} còn {weekly_remaining:.1f}% "
+                            f"(< {account.weekly_floor_percent:.0f}%). Tạm dừng wake up tự động."
+                        ),
+                        metadata={"weekly_remaining_percent": round(weekly_remaining, 2)},
+                    ),
+                    utc_now=utc_now,
+                )
+                return
+
+        # Step 5: Authentication check
+        auth = adapter.check_auth(account)
+        if not auth.logged_in or (auth.expires_at is not None and auth.expires_at <= utc_now):
+            self.db.update_slot(
+                slot.id,
+                status="failed",
+                reason="auth_expired",
+                clear_next_retry=True,
+                now=utc_now,
+            )
+            summary.failed += 1
+            summary.alerts_emitted += self._emit_once(
+                alert_key=f"auth_expired:{account.id}:{local_now.date().isoformat()}",
+                event=AlertEvent(
+                    kind="auth_expired",
+                    account_id=account.id,
+                    title=f"[Auth Expired] {account.id} hết hạn đăng nhập",
+                    message=(
+                        f"Tài khoản {account.id} ({account.tool}) chưa đăng nhập hoặc phiên đã hết hạn. "
+                        f"Vui lòng đăng nhập lại bằng CLI chính hãng."
+                    ),
+                ),
+                utc_now=utc_now,
+            )
+            return
+
+        # Step 6: Acquire per-account lock, send minimal ping, record run, and post-verify
+        try:
+            with acquire_account_lock(self.locks_dir, account.id):
+                ping = adapter.send_ping(account)
+        except AccountLockBusyError:
+            summary.locked_busy += 1
+            return
+
+        self.db.record_run(
+            account_id=account.id,
+            slot_id=slot.id,
+            started_at=utc_now,
+            duration_ms=ping.duration_ms,
+            exit_code=ping.exit_code,
+            tokens_used=ping.tokens_used,
+            error_summary=ping.error_summary,
+        )
+
+        if ping.ok:
+            self.db.update_slot(
+                slot.id,
+                status="sent",
+                reason="ok",
+                clear_next_retry=True,
+                now=utc_now,
+            )
+            summary.sent += 1
+            self._verify_or_estimate_window(account, adapter, utc_now)
+            return
+
+        if ping.is_rate_limited:
+            self._refresh_account_limits(account, adapter, utc_now)
+            self.db.update_slot(
+                slot.id,
+                status="skipped",
+                reason="rate_limited",
+                clear_next_retry=True,
+                now=utc_now,
+            )
+            summary.skipped += 1
+            return
+
+        # Transient / network error -> retry up to 5 times within 30 minutes
+        new_retry = slot.retry_count + 1
+        next_try = utc_now + RETRY_INTERVAL
+        if new_retry <= MAX_RETRIES and (next_try - slot.planned_at) <= RETRY_WINDOW:
+            self.db.update_slot(
+                slot.id,
+                status="pending",
+                retry_count=new_retry,
+                next_retry_at=next_try,
+                reason=f"retry_{new_retry}:{ping.error_summary or 'transient_error'}",
+                now=utc_now,
+            )
+            summary.retried += 1
+        else:
+            err = ping.error_summary or "max_retries_exceeded"
+            self.db.update_slot(
+                slot.id,
+                status="failed",
+                retry_count=new_retry,
+                clear_next_retry=True,
+                reason=err,
+                now=utc_now,
+            )
+            summary.failed += 1
+            summary.alerts_emitted += self._emit_once(
+                alert_key=f"ping_failed:{account.id}:{slot.id}",
+                event=AlertEvent(
+                    kind="ping_failed",
+                    account_id=account.id,
+                    title=f"[Wake Failed] {account.id} gửi wake up thất bại",
+                    message=f"Không thể gửi wake up cho {account.id} sau {new_retry} lần thử: {err}",
+                ),
+                utc_now=utc_now,
+            )
+
+    def _verify_or_estimate_window(
+        self, account: AccountConfig, adapter: WakeAdapter, utc_now: datetime
+    ) -> None:
+        win = self._refresh_account_limits(account, adapter, utc_now)
+        expected_reset = utc_now + WINDOW_DURATION
+        if (
+            win is not None
+            and win.source == "cli"
+            and win.resets_at is not None
+            and abs((win.resets_at - expected_reset).total_seconds())
+            <= CLI_VERIFY_TOLERANCE.total_seconds()
+        ):
+            return
+
+        # Fallback to estimated +5h window until CLI confirms
+        self.db.upsert_window(
+            account_id=account.id,
+            model_pool=account.model_pool,
+            opened_at=utc_now,
+            resets_at=expected_reset,
+            used_percent=win.used_percent if (win and win.used_percent > 0) else 0.0,
+            weekly_used_percent=win.weekly_used_percent if win else None,
+            weekly_resets_at=win.weekly_resets_at if win else None,
+            source="estimated",
+            now=utc_now,
+        )
+
+    def _replan_remaining_day(
+        self, account: AccountConfig, local_now: datetime, utc_now: datetime
+    ) -> None:
+        current_min = local_now.hour * 60 + local_now.minute
+        plan = plan_account_day(account, local_now.date(), from_minute=current_min)
+        planned_dts = [
+            dt.astimezone(UTC)
+            for dt in plan.to_datetimes(local_now.date(), self.config.timezone)
+            if dt.astimezone(UTC) >= utc_now
+        ]
+        self.db.replace_pending_slots(
+            account_id=account.id,
+            work_date=local_now.date().isoformat(),
+            planned_times=planned_dts,
+            now=utc_now,
+        )
+
+    def _has_nearby_pending_slot(
+        self, account_id: str, work_date: str, exclude_slot_id: int, target_time: datetime
+    ) -> bool:
+        for s in self.db.get_slots_for_date(account_id, work_date):
+            if (
+                s.id != exclude_slot_id
+                and s.status == "pending"
+                and abs((s.planned_at - target_time).total_seconds()) <= 300
+            ):
+                return True
+        return False
+
+    def _check_underuse_warning(
+        self, account: AccountConfig, win: WindowRecord, utc_now: datetime
+    ) -> int:
+        cfg = account.underuse_warning
+        if not cfg.enabled or win.weekly_used_percent is None or win.weekly_resets_at is None:
+            return 0
+        if win.weekly_resets_at <= utc_now:
+            return 0
+
+        hours_left = (win.weekly_resets_at - utc_now).total_seconds() / 3600.0
+        remaining_pct = max(0.0, 100.0 - win.weekly_used_percent)
+        cycle_id = win.weekly_resets_at.strftime("%Y%m%dT%H%M")
+
+        tier: str | None = None
+        if 0 < hours_left <= 24.0 and remaining_pct > cfg.warn_24h_remaining_percent:
+            tier = "24h"
+        elif 24.0 < hours_left <= 48.0 and remaining_pct > cfg.warn_48h_remaining_percent:
+            tier = "48h"
+        elif 48.0 < hours_left <= 84.0:
+            elapsed_pct = max(0.0, min(100.0, ((168.0 - hours_left) / 168.0) * 100.0))
+            if (elapsed_pct - win.weekly_used_percent) >= cfg.pacing_gap_percent:
+                tier = "pacing"
+
+        if tier is None:
+            return 0
+
+        work_left = compute_remaining_work_hours(
+            account, utc_now, win.weekly_resets_at, self.config.timezone
+        )
+        return self._emit_once(
+            alert_key=f"underuse:{account.id}:{account.model_pool}:{cycle_id}:{tier}",
+            event=AlertEvent(
+                kind="weekly_underuse",
+                account_id=account.id,
+                title=f"[Dư quota tuần - {tier}] {account.id}",
+                message=(
+                    f"Tài khoản {account.id} ({account.model_pool}) mới dùng "
+                    f"{win.weekly_used_percent:.1f}% tuần (còn dư {remaining_pct:.1f}%), "
+                    f"reset sau {hours_left:.1f}h (còn ~{work_left:.1f}h giờ làm theo lịch). "
+                    f"Bạn có thể dồn task vào account này để tận dụng hết quota."
+                ),
+                metadata={
+                    "tier": tier,
+                    "weekly_used_percent": round(win.weekly_used_percent, 2),
+                    "weekly_remaining_percent": round(remaining_pct, 2),
+                    "hours_until_reset": round(hours_left, 2),
+                    "scheduled_work_hours_left": work_left,
+                },
+            ),
+            utc_now=utc_now,
+        )
+
+    def _emit_once(self, *, alert_key: str, event: AlertEvent, utc_now: datetime) -> int:
+        if not self.db.should_send_alert(alert_key, event.account_id, now=utc_now):
+            return 0
+        self.alert_sink.send(event)
+        return 1

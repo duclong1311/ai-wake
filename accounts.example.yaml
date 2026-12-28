@@ -1,0 +1,53 @@
+timezone: Asia/Ho_Chi_Minh
+
+defaults:
+  mode: wake                        # wake | monitor_only (monitor_only never sends wake pings)
+  days: [mon, tue, wed, thu, fri]
+  work: ["09:00-12:00", "13:30-18:00"]
+  weekly_floor_percent: 15          # Stop waking when weekly remaining < 15%
+  catchup_minutes: 30               # Skip & re-plan if delayed > 30 minutes
+  underuse_warning:
+    enabled: true
+    warn_48h_remaining_percent: 40  # Warn via Telegram if <= 48h to reset and > 40% weekly left
+    warn_24h_remaining_percent: 20  # Warn via Telegram if <= 24h to reset and > 20% weekly left
+    pacing_gap_percent: 25          # Warn in second half of week if time_elapsed% - used% >= 25%
+
+accounts:
+  # 1. Claude Code accounts (isolated via CLAUDE_CONFIG_DIR)
+  - id: claude-personal
+    tool: claude
+    home: ~/.wake/claude/personal
+    burn_hours: 2.5                 # Continuous work hours to exhaust one 5h window
+
+  - id: claude-work
+    tool: claude
+    home: ~/.wake/claude/work
+    work: ["08:30-12:00", "13:00-17:30"]
+    burn_hours: 3.0
+
+  # 2. Antigravity CLI accounts (isolated via HOME=<home> --no-server, or optional os_user)
+  - id: agy-personal-gemini
+    tool: antigravity
+    home: ~/.wake/agy/personal
+    model_pool: gemini              # gemini (Neon/Carbon/Helium/Hydrogen) | 3p (Claude/GPT)
+    burn_hours: 2.5
+
+  - id: agy-work-gemini
+    tool: antigravity
+    home: ~/.wake/agy/work
+    model_pool: gemini
+    burn_hours: 3.0
+
+  # 3. Codex CLI accounts (isolated via CODEX_HOME)
+  - id: codex-work
+    tool: codex
+    home: ~/.wake/codex/work
+    burn_hours: 2.0
+    enabled: false
+
+  # Example: Plan without 5h window (e.g. Codex Pro / Claude Ultra) — monitor weekly usage only
+  - id: codex-pro-monitor
+    tool: codex
+    home: ~/.wake/codex/pro
+    mode: monitor_only
+    enabled: false

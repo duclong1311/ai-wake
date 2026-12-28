@@ -1,0 +1,10 @@
+[Unit]
+Description=Run ai-wake tick every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=5s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

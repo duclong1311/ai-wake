@@ -1,0 +1,9 @@
+[Unit]
+Description=ai-wake minute tick (multi-account AI agent quota scheduler)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=-%h/.config/ai-wake/.env
+ExecStart=%h/.local/bin/wake tick

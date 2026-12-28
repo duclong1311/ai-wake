@@ -1,0 +1,13 @@
+[Unit]
+Description=ai-wake unified 5h & weekly usage web dashboard
+After=network.target
+
+[Service]
+Type=simple
+EnvironmentFile=-%h/.config/ai-wake/.env
+ExecStart=%h/.local/bin/wake serve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
