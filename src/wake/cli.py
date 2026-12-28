@@ -16,6 +16,7 @@ from wake.db import AccountLockBusyError, StateDB, WindowRecord, acquire_account
 from wake.engine import AlertEvent, WakeEngine
 from wake.notifier import TelegramNotifier, build_notifier
 from wake.scheduler import plan_account_day
+from wake.web import create_app
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -355,6 +356,28 @@ def _cmd_test(
     return 0
 
 
+def _cmd_serve(
+    config_override: str | None,
+    host_override: str | None,
+    port_override: int | None,
+) -> int:
+    import uvicorn
+
+    settings = load_runtime_settings(config_override=config_override)
+    host = host_override or settings.dashboard_host
+    port = port_override or settings.dashboard_port
+    if host == "0.0.0.0":
+        print(
+            "[ai-wake warning] Binding to 0.0.0.0 exposes quota stats on all interfaces. "
+            "Prefer 127.0.0.1 or your private Tailscale IP.",
+            file=sys.stderr,
+        )
+    print(f"[ai-wake v{__version__}] Starting Usage Dashboard at http://{host}:{port}")
+    app = create_app(settings)
+    uvicorn.run(app, host=host, port=port, log_level="info")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -375,7 +398,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 send=bool(args.send),
                 notify=bool(args.notify),
             )
-        print(f"[ai-wake v{__version__}] Command '{args.command}' scheduled for Phase 3.")
+        if args.command == "serve":
+            return _cmd_serve(config_arg, args.host, args.port)
         return 0
     except ConfigError as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
