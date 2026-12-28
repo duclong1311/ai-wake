@@ -62,7 +62,7 @@ Before sending any wake ping, `wake tick` checks in strict order:
 | --- | --- | --- | --- | --- |
 | **Claude Code** (`claude`) | Pro, Max, Team | Ultra | `CLAUDE_CONFIG_DIR` per account | `claude auth status` + passive `statusLine` JSON hook |
 | **Codex** (`codex`) | Plus, Business Standard | Pro, Business Premium *(weekly only)* | `CODEX_HOME` per account | `codex exec` + `codex app-server` (`account/rateLimits/read`) |
-| **Antigravity** (`agy`) | Google AI Pro, AI Ultra, Team | Free, AI Plus *(weekly only)* | Isolated `HOME` + `--no-server` *(or `os_user`)* | `agy login --status` + zero-token `agy usage --json` (`gemini` & `3p` pools) |
+| **Antigravity** (`agy`) | Google AI Pro, AI Ultra, Team | Free, AI Plus *(weekly only)* | Isolated `HOME` + keyring bypass + `--no-server` *(or `os_user`)* | `agy login --status` + zero-token `agy usage --json` (`gemini` & `3p` pools) |
 
 ---
 
@@ -100,11 +100,18 @@ CLAUDE_CONFIG_DIR=~/.wake/claude/work claude auth login --claudeai
 wake install-claude-hooks
 
 # Antigravity accounts (--no-browser works seamlessly over headless SSH!)
-HOME=~/.wake/agy/personal agy login --no-browser
-HOME=~/.wake/agy/work agy login --no-browser
+# Keep the DBUS_SESSION_BUS_ADDRESS override: see "Antigravity & the system keyring" below
+HOME=~/.wake/agy/personal DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent agy login --no-browser
+HOME=~/.wake/agy/work DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent agy login --no-browser
 
 # Codex accounts (if used)
 CODEX_HOME=~/.wake/codex/work codex login
+```
+
+**Antigravity & the system keyring (Linux):** by default `agy` saves its login in the desktop keyring, which is shared by your whole OS user. A separate `HOME` alone therefore does not separate accounts: each new login replaces the previous one. Pointing `DBUS_SESSION_BUS_ADDRESS` at a path that does not exist hides the keyring, so `agy` falls back to file storage in that profile. `ai-wake` sets the same override whenever it runs `agy` with a `home`. Profiles that were signed in without it must sign in again. To check which account a profile uses:
+
+```bash
+HOME=~/.wake/agy/personal DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent agy login --status
 ```
 
 ### 4. Verify & Preview Schedule (0 Tokens)
@@ -133,7 +140,7 @@ wake serve
 
 Because Linux `systemd` timers do not wake a suspended laptop from sleep, running `ai-wake` on a small always-on Ubuntu VPS (1 vCPU, 1 GB RAM — e.g. Oracle Cloud Always Free, Hetzner, DigitalOcean, Lightsail) or a home Raspberry Pi/mini-PC guarantees early-morning wake pings fire on time while keeping all tokens strictly local to the machine running the official CLIs.
 
-1. **Install official CLIs (`claude`, `agy`, `codex`) and `ai-wake`** on the Ubuntu VPS and sign in once per profile via SSH (`agy login --no-browser` supports copy-paste OAuth in headless terminals).
+1. **Install official CLIs (`claude`, `agy`, `codex`) and `ai-wake`** on the Ubuntu VPS and sign in once per profile via SSH (use the commands from step 3 above; `agy login --no-browser` supports copy-paste OAuth in headless terminals).
 2. **Install [Tailscale](https://tailscale.com/)** on the VPS and your laptop/phone so you can view the dashboard privately without opening any public firewall port:
    ```bash
    # In ~/.config/ai-wake/.env, bind the dashboard strictly to your private Tailscale IP:
