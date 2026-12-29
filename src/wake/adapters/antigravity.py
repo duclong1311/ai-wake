@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from wake.adapters.base import (
@@ -35,6 +36,20 @@ KEYRING_BLOCKED_DBUS_ADDRESS = "unix:path=/nonexistent"
 # For an untouched 5h window `agy` can report a rolling `reset_time` of "now + 5h" instead of
 # omitting it. A full quota resetting this close to 5h from now is treated as not opened yet.
 UNOPENED_RESET_TOLERANCE = timedelta(minutes=2)
+
+# Custom agent without agy's default instructions and tools, which otherwise add about 11k input
+# tokens to every ping. Format: https://antigravity.google/docs/subagents.md
+PING_AGENT_NAME = "wake-ping"
+PING_AGENT_MARKDOWN = f"""---
+name: {PING_AGENT_NAME}
+description: Used by ai-wake to open a quota window with as few tokens as possible.
+excludeDefaultComponents: true
+mainAgent: true
+subagent: false
+tools: []
+---
+Reply only: OK
+"""
 
 
 class AntigravityAdapter:
@@ -102,12 +117,28 @@ class AntigravityAdapter:
         return [s for s in snapshots if account.tracks_pool(s.model_pool)]
 
     def send_ping(self, account: AccountConfig) -> PingResult:
+        """Ping with the lean agent, or with agy's default agent if the lean one cannot run."""
+        if account.home is None or not _ensure_ping_agent(account.home):
+            return self._send_ping(account)
+
+        result = self._send_ping(account, agent=PING_AGENT_NAME)
+        if (
+            result.ok
+            or result.is_rate_limited
+            or result.is_network_error
+            or result.tokens_used > 0
+        ):
+            return result
+        return self._send_ping(account)
+
+    def _send_ping(self, account: AccountConfig, *, agent: str | None = None) -> PingResult:
         model_slug = account.model or DEFAULT_MODEL_BY_POOL.get(
             account.model_pool, "gemini-helium-low"
         )
         args = [
             "--no-server",
             "--disable-slash-commands",
+            *(["--agent", agent] if agent else []),
             "--model",
             model_slug,
             "--effort",
@@ -143,6 +174,18 @@ class AntigravityAdapter:
             is_network_error=is_net,
             error_summary=summary,
         )
+
+
+def _ensure_ping_agent(home: Path) -> bool:
+    """Write the lean agent into the profile's agy config; False if that is not possible."""
+    path = home / ".gemini" / "config" / "agents" / f"{PING_AGENT_NAME}.md"
+    try:
+        if not path.is_file() or path.read_text(encoding="utf-8") != PING_AGENT_MARKDOWN:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(PING_AGENT_MARKDOWN, encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return True
 
 
 def _auth_error_text(text: str) -> str:

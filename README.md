@@ -14,7 +14,7 @@ Open-source multi-account **5-hour quota wake-up scheduler**, **Telegram quota a
 
 ## Why `ai-wake`?
 
-Subscription coding agents with a rolling **5-hour quota window** start their 5-hour countdown on your **first prompt**. Opening your first window at `09:00` when you sit down to work often leaves you rate-limited mid-morning and mid-afternoon—whereas sending a short wake ping at an optimal early time (e.g., `06:30`) aligns resets right when your active coding session exhausts a window, unlocking **+1 to +2 extra working hours per day** for a small weekly quota cost (see [What a wake ping costs](#what-a-wake-ping-costs)).
+Subscription coding agents with a rolling **5-hour quota window** start their 5-hour countdown on your **first prompt**. Opening your first window at `09:00` when you sit down to work often leaves you rate-limited mid-morning and mid-afternoon—whereas sending a short wake ping at an optimal early time (e.g., `06:30`) aligns resets right when your active coding session exhausts a window, unlocking **+1 to +2 extra working hours per day** for a small token cost (see [What a wake ping costs](#what-a-wake-ping-costs)).
 
 At the same time, **weekly quota is the real ceiling**—waking blindly every 5 hours burns through your weekly allowance in 1–2 days. `ai-wake` solves both sides:
 
@@ -28,20 +28,18 @@ At the same time, **weekly quota is the real ceiling**—waking blindly every 5 
 
 ### What a wake ping costs
 
-The prompt is only `Reply only: OK`, but a ping is **not** a 1-token request. Coding CLIs send their own instructions and tool definitions along with every prompt, and those count as input tokens.
+The prompt is only `Reply only: OK`, but coding CLIs send their own instructions and tool definitions along with every prompt, and those count as input tokens. With `agy`'s default agent that means about 15 KB of system instructions plus about 33 KB of definitions for 15 tools.
 
-Measured with `agy` 1.6.4 on two Google AI Pro accounts (2026-12-29, one ping each, `gemini` pool):
+To avoid this, `ai-wake` pings Antigravity with a small [custom agent](https://antigravity.google/docs/subagents.md) that has neither. Measured with `agy` 1.6.4 on the `gemini` pool (2026-12-29, one ping each):
 
-| | Per ping |
-| --- | --- |
-| Total tokens | **~11,600** (one ping in detail: 11,611 input + 11 output) |
-| Quota used | **~1% of the 5h window and ~1% of the weekly quota** |
+| Agent used for the ping | Input | Output | Total tokens |
+| --- | --- | --- | --- |
+| `agy` default | 11,611 | 11 | 11,622 |
+| `wake-ping` (used by `ai-wake`) | 404 | 2 | **406** |
 
-In that request, the built-in system instructions took about 15 KB and the definitions of 15 tools (read/edit files, run commands, subagents, and so on) about 33 KB. The user message was under 0.5 KB, so shortening the prompt would save almost nothing.
+At 3 pings a day, 5 days a week, that is roughly 6,000 tokens per account instead of 174,000. Token counts vary with the model and CLI version, and Claude Code and Codex have not been measured.
 
-At 3 pings a day, 5 days a week, that is roughly 174,000 tokens, or **about 15% of the weekly quota** per account. This is an estimate: the cost depends on your plan, model and CLI version. Claude Code and Codex have not been measured. To see your own numbers, run `wake test <account_id> --send`, then `wake refresh`.
-
-If you usually run out of weekly quota before the 5h limit gets in your way, set `mode: monitor_only` for that account.
+`ai-wake` writes the agent to `.gemini/config/agents/wake-ping.md` inside each Antigravity `home` profile. Your normal `agy` sessions do not use it. If `agy` rejects the agent, or the account uses `os_user`, the ping falls back to the default agent and its higher token count.
 
 ---
 
