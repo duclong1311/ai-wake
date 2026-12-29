@@ -144,7 +144,7 @@ def _collect_status_rows(
 
     rows: list[dict[str, object]] = []
     for acc in app_cfg.accounts:
-        acc_wins = by_account.get(acc.id, [])
+        acc_wins = [w for w in by_account.get(acc.id, []) if acc.tracks_pool(w.model_pool)]
         if not acc_wins:
             rows.append(
                 {

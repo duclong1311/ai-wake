@@ -99,7 +99,7 @@ def build_dashboard_payload(
         slot_items = [_serialize_slot(s, app_cfg) for s in slots]
         all_slots_today.extend(slot_items)
 
-        acc_wins = wins_by_acc.get(acc.id, [])
+        acc_wins = [w for w in wins_by_acc.get(acc.id, []) if acc.tracks_pool(w.model_pool)]
         # Sort configured primary pool first
         acc_wins.sort(key=lambda w: (0 if w.model_pool == acc.model_pool else 1, w.model_pool))
 

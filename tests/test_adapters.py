@@ -157,6 +157,26 @@ def test_antigravity_home_profiles_never_reach_shared_keyring(
     assert os.environ["DBUS_SESSION_BUS_ADDRESS"] == host_bus
 
 
+@pytest.mark.parametrize(("track", "expected"), [(True, ["gemini", "3p"]), (False, ["gemini"])])
+def test_antigravity_read_limits_honors_track_other_pools(
+    track: bool, expected: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "wake.adapters.antigravity.run_cli",
+        lambda cmd, **kw: CmdOutput(
+            exit_code=0, stdout=SAMPLE_AGY_USAGE_JSON, stderr="", duration_ms=1
+        ),
+    )
+    account = AccountConfig(
+        id="agy",
+        tool="antigravity",
+        home=tmp_path / "agy",
+        model_pool="gemini",
+        track_other_pools=track,
+    )
+    assert [s.model_pool for s in AntigravityAdapter().read_limits(account)] == expected
+
+
 def test_antigravity_auth_error_skips_keyring_fallback_warning(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

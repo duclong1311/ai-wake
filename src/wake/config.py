@@ -87,6 +87,11 @@ class AccountConfig:
     weekly_floor_percent: float = 15.0
     catchup_minutes: int = 30
     underuse_warning: UnderuseWarningConfig = field(default_factory=UnderuseWarningConfig)
+    track_other_pools: bool = True
+
+    def tracks_pool(self, pool: str) -> bool:
+        """Whether to store and show quota for `pool` (the configured pool always counts)."""
+        return self.track_other_pools or pool == self.model_pool
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,6 +202,12 @@ def parse_underuse_warning(
     )
 
 
+def _parse_track_other_pools(raw: Any) -> bool:
+    if not isinstance(raw, bool):
+        raise ConfigError(f"track_other_pools must be true or false, got {raw!r}")
+    return raw
+
+
 def _normalize_model_pool(tool: ToolType, raw_pool: Any) -> str:
     if tool == "antigravity":
         pool = str(raw_pool or "gemini").strip().lower()
@@ -252,6 +263,8 @@ def load_config(path: str | Path) -> AppConfig:
         raise ConfigError("catchup_minutes must be >= 1")
 
     default_underuse = parse_underuse_warning(defaults.get("underuse_warning"))
+
+    default_track_other = _parse_track_other_pools(defaults.get("track_other_pools", True))
 
     raw_accounts = raw.get("accounts")
     if not isinstance(raw_accounts, list) or not raw_accounts:
@@ -315,6 +328,7 @@ def load_config(path: str | Path) -> AppConfig:
             raise ConfigError(f"Account {acc_id!r}: catchup_minutes must be >= 1")
 
         underuse = parse_underuse_warning(item.get("underuse_warning"), base=default_underuse)
+        track_other = _parse_track_other_pools(item.get("track_other_pools", default_track_other))
         model_pool = _normalize_model_pool(tool, item.get("model_pool"))
         model = str(item["model"]).strip() if item.get("model") else None
 
@@ -334,6 +348,7 @@ def load_config(path: str | Path) -> AppConfig:
                 weekly_floor_percent=floor,
                 catchup_minutes=catchup,
                 underuse_warning=underuse,
+                track_other_pools=track_other,
             )
         )
 

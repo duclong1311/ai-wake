@@ -89,12 +89,13 @@ class AntigravityAdapter:
         if out.exit_code != 0 or not out.stdout.strip():
             return []
 
-        return parse_agy_usage_json(
+        snapshots = parse_agy_usage_json(
             out.stdout,
             account_id=account.id,
             preferred_pool=account.model_pool,
             utc_now=utc_now,
         )
+        return [s for s in snapshots if account.tracks_pool(s.model_pool)]
 
     def send_ping(self, account: AccountConfig) -> PingResult:
         model_slug = account.model or DEFAULT_MODEL_BY_POOL.get(

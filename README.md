@@ -89,6 +89,8 @@ cp .env.example ~/.config/ai-wake/.env
 
 Edit `~/.config/ai-wake/accounts.yaml` with your accounts, work hours, and `burn_hours` (never put passwords or tokens in `accounts.yaml`). Optionally add `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` to `~/.config/ai-wake/.env`.
 
+Antigravity reports two quota pools per account (`gemini` and `3p`). To track only the one set in `model_pool`, add `track_other_pools: false` under `defaults` or to a single account.
+
 ### 3. Sign In Once per Isolated Profile (Official CLIs)
 
 ```bash
