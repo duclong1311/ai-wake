@@ -157,6 +157,37 @@ def test_antigravity_home_profiles_never_reach_shared_keyring(
     assert os.environ["DBUS_SESSION_BUS_ADDRESS"] == host_bus
 
 
+@pytest.mark.parametrize(
+    ("window", "remaining", "resets_in", "expected_open"),
+    [
+        ("5h", 1, timedelta(hours=5), False),  # rolling reset time: nothing used yet
+        ("5h", 1, timedelta(hours=5, seconds=20), False),  # clock skew / slow CLI
+        ("5h", 0.999, timedelta(hours=5), True),  # just used
+        ("5h", 1, timedelta(hours=4, minutes=50), True),  # fixed reset time: tiny ping counted as 0%
+        ("5h", 1, None, False),
+        ("weekly", 1, timedelta(hours=5), True),  # rule is specific to the 5h window
+    ],
+)
+def test_agy_rolling_reset_time_is_an_unopened_window(
+    window: str, remaining: float, resets_in: timedelta | None, expected_open: bool
+) -> None:
+    now = datetime(2026, 12, 29, 3, 42, 33, tzinfo=UTC)
+    bucket: dict[str, object] = {
+        "id": f"gemini-{window}",
+        "window": window,
+        "remaining_fraction": remaining,
+    }
+    if resets_in is not None:
+        bucket["reset_time"] = (now + resets_in).isoformat()
+    raw = json.dumps({"command": {"data": {"groups": [{"name": "Gemini", "buckets": [bucket]}]}}})
+
+    (snap,) = parse_agy_usage_json(raw, account_id="agy", utc_now=now)
+    quota = snap.five_hour if window == "5h" else snap.weekly
+    assert quota is not None
+    assert quota.is_open is expected_open
+    assert (quota.resets_at is not None) is expected_open
+
+
 @pytest.mark.parametrize(("track", "expected"), [(True, ["gemini", "3p"]), (False, ["gemini"])])
 def test_antigravity_read_limits_honors_track_other_pools(
     track: bool, expected: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch

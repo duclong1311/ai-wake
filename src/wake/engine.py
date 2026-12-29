@@ -27,6 +27,8 @@ RETRY_WINDOW = timedelta(minutes=30)
 NEAR_RESET_THRESHOLD = timedelta(minutes=10)
 WINDOW_DURATION = timedelta(hours=5)
 CLI_VERIFY_TOLERANCE = timedelta(minutes=20)
+# Right after a ping the CLI may still look unopened; trust our own estimate for this long
+FRESH_ESTIMATE_GRACE = timedelta(minutes=5)
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,9 +163,15 @@ class WakeEngine:
 
         for snap in snapshots:
             # Preserve an active estimated 5h window if CLI hasn't reported one yet (e.g. Claude)
+            # or still reports it as unopened moments after our ping (Antigravity)
             existing = self.db.get_window(snap.account_id, snap.model_pool)
+            just_pinged = (
+                existing is not None
+                and existing.opened_at is not None
+                and utc_now - existing.opened_at <= FRESH_ESTIMATE_GRACE
+            )
             if (
-                snap.five_hour is None
+                (snap.five_hour is None or (not snap.five_hour.is_open and just_pinged))
                 and existing is not None
                 and existing.source == "estimated"
                 and existing.resets_at is not None
