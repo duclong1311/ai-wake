@@ -178,3 +178,16 @@ def test_short_error_unwraps_truncated_agy_json() -> None:
     assert short_error(raw) == "RESOURCE_EXHAUSTED (code 429): Individual quota reached."
     assert short_error("timeout\n after 60s") == "timeout after 60s"
     assert len(short_error("x" * 500)) == 140
+
+
+def test_manual_ping_is_drawn_unless_a_window_was_already_open(tmp_path: Path) -> None:
+    db = StateDB(tmp_path / "manual.db")
+    for hhmm in ("07:00", "07:20", "12:05"):
+        db.record_run(
+            account_id="acc", slot_id=None, started_at=at(hhmm), duration_ms=1, exit_code=0, tokens_used=1
+        )
+    card = build_dashboard_payload(make_cfg(tmp_path), db, now=at("18:00"))["cards"][0]
+    assert card["timeline"]["windows"] == [
+        {"start": 420, "end": 720, "kind": "past"},
+        {"start": 725, "end": 1025, "kind": "past"},
+    ]

@@ -6,15 +6,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.responses import HTMLResponse
 
 from wake import __version__
 from wake.adapters import WakeAdapter, build_default_adapters
 from wake.adapters.base import ToolType
-from wake.config import AccountConfig, AppConfig, RuntimeSettings, load_config
+from wake.config import AccountConfig, AppConfig, ConfigError, RuntimeSettings, load_config
 from wake.db import SlotRecord, StateDB, WindowRecord
-from wake.engine import WakeEngine
+from wake.engine import ManualPingRefused, WakeEngine
 from wake.notifier import build_notifier
 from wake.scheduler import compute_remaining_work_hours, plan_account_day
 from wake.web.timeline import (
@@ -244,7 +244,13 @@ def build_dashboard_payload(
             )
         ]
         all_slots_today.extend(slot_items)
-        windows = build_windows(slots, primary, utc_now, app_cfg.timezone, paused=paused)
+        midnight = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+        runs_today = [
+            r for r in db.list_recent_runs(limit=50, account_id=acc.id) if r.started_at >= midnight
+        ]
+        windows = build_windows(
+            slots, primary, utc_now, app_cfg.timezone, paused=paused, runs=runs_today
+        )
         work = (
             [{"start": iv.start_min, "end": iv.end_min} for iv in acc.work]
             if local_now.weekday() in acc.days
@@ -420,6 +426,29 @@ def create_app(
             engine.refresh_all_limits(now=utc_now)
         engine.ensure_daily_slots(now=utc_now)
         return build_dashboard_payload(app_cfg, db, now=utc_now)
+
+    @app.post("/api/ping")
+    def post_ping(
+        account_id: str = Query(description="Account to ping now"),
+        x_ai_wake: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        # Browsers do not let another site send a custom header here, so it cannot spend quota
+        if x_ai_wake is None:
+            raise HTTPException(status_code=403, detail="Missing X-AI-Wake header")
+        app_cfg, db, engine = _load_ctx()
+        try:
+            account = app_cfg.get_account(account_id)
+        except ConfigError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        try:
+            ping = engine.ping_now(account)
+        except ManualPingRefused as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        error = None if ping.ok else short_error(ping.error_summary or f"exit code {ping.exit_code}")
+        return {
+            "ping": {"ok": ping.ok, "error": error, "tokens_used": ping.tokens_used},
+            "dashboard": build_dashboard_payload(app_cfg, db),
+        }
 
     @app.get("/", response_class=HTMLResponse)
     def get_index() -> HTMLResponse:

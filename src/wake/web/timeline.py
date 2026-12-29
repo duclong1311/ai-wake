@@ -9,13 +9,15 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from wake.config import AccountConfig, AppConfig
-from wake.db import SlotRecord, WindowRecord
-from wake.engine import NEAR_RESET_THRESHOLD, WINDOW_DURATION
+from wake.db import RunRecord, SlotRecord, WindowRecord
+from wake.engine import CLI_VERIFY_TOLERANCE, NEAR_RESET_THRESHOLD, WINDOW_DURATION
 from wake.scheduler import plan_account_day
 
 DAY_MINUTES = 24 * 60
 # `wake tick` runs every minute, so a slot still pending this long after it was due means no timer
 STALLED_AFTER = timedelta(minutes=5)
+# Reported window times can differ a little from the moment the ping went out
+VERIFY_SLACK = CLI_VERIFY_TOLERANCE
 
 _SKIP_LABELS = {
     "window_already_open": "already open",
@@ -82,6 +84,7 @@ def build_windows(
     tz: ZoneInfo,
     *,
     paused: bool,
+    runs: Sequence[RunRecord] = (),
 ) -> list[dict[str, Any]]:
     """5-hour windows touching today: `past`, `open` (from the CLI reading) and `planned`."""
     spans: list[tuple[datetime, datetime, str]] = []
@@ -91,9 +94,17 @@ def build_windows(
         open_start = open_end - WINDOW_DURATION
 
     # updated_at is when the ping really went out, which may be later than planned
-    sent = sorted(s.updated_at for s in slots if s.status == "sent")
+    pings = [s.updated_at for s in slots if s.status == "sent"]
+    pings += [
+        r.started_at for r in runs if r.slot_id is None and r.exit_code == 0 and not r.error_summary
+    ]
+    sent: list[datetime] = []
+    for ping in sorted(pings):
+        # A ping sent while the previous window was still open did not open another one
+        if not sent or ping - sent[-1] >= WINDOW_DURATION - VERIFY_SLACK:
+            sent.append(ping)
     for i, start in enumerate(sent):
-        if open_start is not None and start >= open_start - timedelta(minutes=20):
+        if open_start is not None and start >= open_start - VERIFY_SLACK:
             continue  # this ping opened the window that is open now
         limits = [start + WINDOW_DURATION, now, *sent[i + 1 : i + 2]]
         if open_start is not None:

@@ -167,6 +167,8 @@ wake serve
 # Open http://127.0.0.1:8787
 ```
 
+An account whose 5-hour window is closed has a **Ping now** button. It opens the window right away, so a later automatic ping that falls inside that window is skipped. The dashboard has no login: anyone who can open it can use this button, so keep it on `127.0.0.1` or a private network.
+
 ---
 
 ## Always-On Deployment: Ubuntu VPS + Tailscale (Recommended for Linux)

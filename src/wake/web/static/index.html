@@ -60,6 +60,7 @@
   .notice { padding: 12px 16px; border-radius: 8px; background: var(--panel); overflow-wrap: anywhere; }
   .notice.bad { background: var(--amber-bg); }
   .notice.bad strong { color: var(--amber); }
+  #done { padding: 12px 16px; border-radius: 8px; background: var(--panel); font-weight: 600; }
   #error { padding: 12px 16px; border-radius: 8px; background: var(--amber-bg); color: var(--amber); font-weight: 600; }
 
   section { display: flex; flex-direction: column; gap: 14px; }
@@ -101,6 +102,12 @@
   .meter b { position: absolute; top: -3px; height: 14px; width: 2px; background: var(--ink); }
   .note, .lab { font-size: 13px; color: var(--mute); }
   .lab { display: none; font-weight: 600; }
+  .send { width: 100%; margin-top: 8px; border-color: var(--blue); color: var(--blue); }
+  dialog { width: min(460px, calc(100vw - 32px)); padding: 24px; border: 0; border-radius: 12px; background: var(--panel); color: var(--ink); }
+  dialog::backdrop { background: rgb(10 15 20 / 0.55); }
+  dialog p { margin-top: 12px; }
+  dialog .warn { color: var(--amber); font-weight: 600; }
+  dialog .group { justify-content: flex-end; margin-top: 24px; }
   .sync { width: 44px; padding: 0; background: transparent; display: grid; place-items: center; }
 
   .legend { display: flex; flex-wrap: wrap; gap: 8px 22px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 13px; color: var(--mute); }
@@ -152,6 +159,7 @@
   </header>
 
   <div id="error" role="alert" hidden></div>
+  <div id="done" role="status" hidden></div>
 
   <div class="hero">
     <div>
@@ -195,11 +203,20 @@
   </section>
 </div>
 
+<dialog id="confirm" aria-labelledby="confirm-title">
+  <h2 id="confirm-title"></h2>
+  <div id="confirm-body"></div>
+  <form method="dialog" class="group">
+    <button value="cancel">Cancel</button>
+    <button value="ping" class="main">Ping now</button>
+  </form>
+</dialog>
+
 <script>
   const TOOLS = { claude: "Claude Code", antigravity: "Antigravity", codex: "Codex" };
   const RUNS_SHOWN = 8;
   const $ = (id) => document.getElementById(id);
-  let data = null, filter = "all", allRuns = false, busy = null;
+  let data = null, filter = "all", allRuns = false, busy = null, pinging = false, asking = null;
 
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   const pct = (v) => `${Math.round(v * 10) / 10}%`;
@@ -266,12 +283,14 @@
       five = "Closed";
       fiveNote = "Opens on next use";
     }
+    const canPing = p.is_primary && !p.five_hour_open && card.enabled && card.mode === "wake";
     const week = p.weekly_remaining_percent, known = week !== null;
     const low = known && week < card.weekly_floor_percent ? "low" : "";
     const weekNote = !known ? "Refresh to read it" : p.weekly_resets_local ? `Resets ${p.weekly_resets_local}` : "No reset time yet";
     return `<div>
         <span class="lab">5-hour quota left</span><div class="big">${esc(five)}</div>
-        <div class="meter"><i style="width:${fiveWidth}%"></i></div><div class="note">${esc(fiveNote)}</div>
+        ${canPing ? `<button type="button" class="send" data-ping="${esc(card.account_id)}" aria-label="Ping ${esc(card.account_id)} now" ${busy ? "disabled" : ""}>Ping now</button>`
+          : `<div class="meter"><i style="width:${fiveWidth}%"></i></div><div class="note">${esc(fiveNote)}</div>`}
       </div>
       <div>
         <span class="lab">Weekly quota left</span><div class="big ${low}">${known ? pct(week) : "No data"}</div>
@@ -291,7 +310,7 @@
       </div>`).join("");
     return `<article class="row account">
         <div class="who"><h3>${id}</h3><div class="mute">${esc(tool.join(", "))}</div>
-          <div class="status ${esc(card.status.tone)}">${waiting ? "Refreshing…" : esc(card.status.label)}</div></div>
+          <div class="status ${esc(card.status.tone)}">${waiting ? (pinging ? "Pinging…" : "Refreshing…") : esc(card.status.label)}</div></div>
         ${dayView(card)}${quotas(primary, card)}
         <button type="button" class="sync" data-sync="${id}" aria-label="Refresh ${id}" title="Refresh ${id}" ${busy ? "disabled" : ""}>
           <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 9a6 6 0 1 1-1.8-4.3M15 2v3.5h-3.5"/></svg>
@@ -321,7 +340,7 @@
     $("refresh").disabled = Boolean(busy);
     $("refresh").textContent = busy === "all" ? "Refreshing…" : "Refresh quotas";
     if (!data) return;
-    const focused = document.activeElement?.dataset?.sync;
+    const { sync, ping } = document.activeElement?.dataset ?? {};
     $("synced").textContent = syncedText();
     $("headline").textContent = headline();
     $("today").textContent = `${dayName(data.local_date, { weekday: "long", day: "numeric", month: "long" })}, ${data.local_time}`;
@@ -335,7 +354,8 @@
     $("accounts").innerHTML = cards.map(accountView).join("")
       || `<p class="empty">${filter === "bad" ? "No account needs attention." : "No accounts here yet. Add one in accounts.yaml."}</p>`;
     $("runs").innerHTML = runsView();
-    if (focused) document.querySelector(`[data-sync="${CSS.escape(focused)}"]`)?.focus();
+    if (sync) document.querySelector(`[data-sync="${CSS.escape(sync)}"]`)?.focus();
+    if (ping) document.querySelector(`[data-ping="${CSS.escape(ping)}"]`)?.focus();
   }
 
   async function request(url, options) {
@@ -343,6 +363,11 @@
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
     return body;
+  }
+
+  function showDone(text) {
+    $("done").hidden = !text;
+    $("done").textContent = text;
   }
 
   function showError(text) {
@@ -367,6 +392,7 @@
   async function refresh(accountId) {
     if (busy) return;
     busy = accountId ?? "all";
+    showDone("");
     render();
     try {
       data = await request(accountId ? `/api/refresh?account_id=${encodeURIComponent(accountId)}` : "/api/refresh", { method: "POST" });
@@ -376,6 +402,48 @@
     }
     busy = null;
     render();
+  }
+
+  function askPing(card) {
+    asking = card.account_id;
+    const time = (d) => d.toLocaleTimeString("en-GB", { timeZone: data.timezone, hour: "2-digit", minute: "2-digit" });
+    const end = new Date(Date.now() + 5 * 3600e3);
+    // The engine skips a slot that falls inside an open window, unless the reset is under 10 minutes away
+    const skipped = card.slots_today.filter((s) => s.status === "pending" && ["next", "planned", "retrying"].includes(s.label)
+      && new Date(s.planned_at) < end - 600e3).map((s) => s.planned_local);
+    const week = card.pools.find((p) => p.is_primary)?.weekly_remaining_percent;
+    const lines = [`<p>The window will stay open until about ${time(end)}. This cannot be undone.</p>`];
+    if (skipped.length) lines.push(`<p class="warn">Automatic ${skipped.length > 1 ? "pings" : "ping"} at ${esc(skipped.join(", "))} will be skipped, because this window will still be open.</p>`);
+    if (week != null && week < card.weekly_floor_percent) lines.push(`<p class="warn">Only ${pct(week)} of the weekly quota is left.</p>`);
+    $("confirm-title").textContent = `Open a 5-hour window for ${card.account_id}?`;
+    $("confirm-body").innerHTML = lines.join("");
+    $("confirm").showModal();
+  }
+
+  async function sendPing(accountId) {
+    if (busy) return;
+    busy = accountId;
+    pinging = true;
+    showError("");
+    showDone("");
+    render();
+    try {
+      const body = await request(`/api/ping?account_id=${encodeURIComponent(accountId)}`, { method: "POST", headers: { "X-AI-Wake": "1" } });
+      data = body.dashboard;
+      const pool = data.cards.find((c) => c.account_id === accountId)?.pools.find((p) => p.is_primary);
+      if (body.ping.ok) showDone(`${accountId}: ping sent, window open until ${pool?.five_hour_resets_local ?? "an unknown time"}.`);
+      else pingFailed(accountId, body.ping.error);
+    } catch (err) {
+      pingFailed(accountId, err.message);
+    }
+    busy = null;
+    pinging = false;
+    render();
+  }
+
+  // Not in #error: the 30-second reload clears that one
+  function pingFailed(accountId, reason) {
+    showDone(`${accountId}: no window opened. ${reason}`);
   }
 
   function themeLabel() {
@@ -393,6 +461,11 @@
   $("accounts").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-sync]");
     if (btn) refresh(btn.dataset.sync);
+    const send = e.target.closest("[data-ping]");
+    if (send) askPing(data.cards.find((c) => c.account_id === send.dataset.ping));
+  });
+  $("confirm").addEventListener("submit", (e) => {
+    if (e.submitter?.value === "ping") sendPing(asking);
   });
   $("filters").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-filter]");
