@@ -114,6 +114,22 @@ CODEX_HOME=~/.wake/codex/work codex login
 HOME=~/.wake/agy/personal DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent agy login --status
 ```
 
+#### macOS: check that accounts stay separate
+
+Using several accounts of the same tool has not been tested on macOS. Claude Code stores its login in the system Keychain there, instead of a file inside the profile as on Linux. The `DBUS_SESSION_BUS_ADDRESS` override above targets the Linux keyring, so do not rely on it to separate Antigravity accounts on macOS.
+
+After signing in to **all** profiles, check that each one reports its own email before you enable automatic pings:
+
+```bash
+CLAUDE_CONFIG_DIR=~/.wake/claude/personal claude auth status
+CLAUDE_CONFIG_DIR=~/.wake/claude/work claude auth status
+
+HOME=~/.wake/agy/personal agy login --status
+HOME=~/.wake/agy/work agy login --status
+```
+
+If two profiles show the same email, they share one login: keep only one of them in `accounts.yaml`.
+
 ### 4. Verify & Preview Schedule (0 Tokens)
 
 ```bash
@@ -176,7 +192,7 @@ Because Linux `systemd` timers do not wake a suspended laptop from sleep, runnin
 ## Platform Support & Contributing
 
 - **Tier 1 (Officially supported & tested):** **Linux / Ubuntu** (`systemd` user timer & dashboard service).
-- **Tier 2 (Cross-platform Python core / community templates):** **macOS** (`scripts/launchd/` + `pmset`) and **Windows** (Task Scheduler *Wake to run*).
+- **Tier 2 (Cross-platform Python core / community templates):** **macOS** (`scripts/launchd/` + `pmset`; [check account separation first](#macos-check-that-accounts-stay-separate)) and **Windows** (Task Scheduler *Wake to run*).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup and guidelines, and [SECURITY.md](SECURITY.md) for security & Terms-of-Service boundaries.
 
