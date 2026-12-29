@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal, Protocol
 
-from wake.adapters.base import ToolType, WakeAdapter
+from wake.adapters.base import PingResult, ToolType, WakeAdapter
 from wake.config import AccountConfig, AppConfig
 from wake.db import AccountLockBusyError, SlotRecord, StateDB, WindowRecord, acquire_account_lock
 from wake.scheduler import compute_remaining_work_hours, plan_account_day
@@ -67,6 +67,10 @@ class TickSummary:
     rescheduled: int = 0
     locked_busy: int = 0
     alerts_emitted: int = 0
+
+
+class ManualPingRefused(RuntimeError):
+    """A manual ping was not sent; the message says why."""
 
 
 class WakeEngine:
@@ -152,6 +156,48 @@ class WakeEngine:
                 continue
             self._refresh_account_limits(account, adapter, utc_now)
         return self.db.list_windows()
+
+    def ping_now(self, account: AccountConfig) -> PingResult:
+        """Send one ping on request, outside the schedule, if it can open a new 5h window.
+
+        The weekly floor only pauses automatic pings, so it does not block this one.
+        """
+        if not account.enabled:
+            raise ManualPingRefused(f"{account.id} is disabled in accounts.yaml.")
+        if account.mode == "monitor_only":
+            raise ManualPingRefused(f"{account.id} is set to monitor only.")
+        adapter = self.adapters.get(account.tool)
+        if adapter is None:
+            raise ManualPingRefused(f"No adapter for {account.tool}.")
+
+        try:
+            # Check inside the lock, so a second request sees the window the first one opened
+            with acquire_account_lock(self.locks_dir, account.id):
+                win = self._refresh_account_limits(account, adapter, datetime.now(UTC))
+                if win is not None and win.resets_at is not None and win.resets_at > datetime.now(UTC):
+                    until = win.resets_at.astimezone(self.config.timezone).strftime("%H:%M")
+                    raise ManualPingRefused(f"{account.id} already has a window open until {until}.")
+                if not adapter.check_auth(account).logged_in:
+                    raise ManualPingRefused(f"{account.id} is signed out. Sign in with the official CLI.")
+
+                started_at = datetime.now(UTC)
+                ping = adapter.send_ping(account)
+                self.db.record_run(
+                    account_id=account.id,
+                    slot_id=None,
+                    started_at=started_at,
+                    duration_ms=ping.duration_ms,
+                    exit_code=ping.exit_code,
+                    tokens_used=ping.tokens_used,
+                    error_summary=ping.error_summary,
+                )
+                if ping.ok:
+                    self._verify_or_estimate_window(account, adapter, started_at)
+                else:
+                    self._refresh_account_limits(account, adapter, datetime.now(UTC))
+        except AccountLockBusyError as exc:
+            raise ManualPingRefused(f"{account.id} is already being pinged.") from exc
+        return ping
 
     def _refresh_account_limits(
         self, account: AccountConfig, adapter: WakeAdapter, utc_now: datetime
