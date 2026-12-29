@@ -26,6 +26,12 @@ DEFAULT_MODEL_BY_POOL: dict[str, str] = {
     "3p": "claude-sonnet-5-5-low",
 }
 
+# `agy` prefers the desktop keyring (Secret Service over D-Bus), which holds one login per OS
+# user regardless of HOME, so every profile would share the last signed-in account. An
+# unreachable bus makes `agy` fall back to a token file inside the isolated HOME. Unsetting the
+# variable is not enough: `agy` still finds the bus on its own.
+KEYRING_BLOCKED_DBUS_ADDRESS = "unix:path=/nonexistent"
+
 
 class AntigravityAdapter:
     """Adapter for Google's official `agy` CLI (verified against agy v1.6.4+)."""
@@ -57,6 +63,7 @@ class AntigravityAdapter:
             "HOME": str(account.home),
             "XDG_CONFIG_HOME": str(account.home / ".config"),
             "XDG_DATA_HOME": str(account.home / ".local/share"),
+            "DBUS_SESSION_BUS_ADDRESS": KEYRING_BLOCKED_DBUS_ADDRESS,
         }
         return [self.binary, *args], build_clean_env(overrides=overrides)
 
@@ -69,7 +76,7 @@ class AntigravityAdapter:
             return AuthStatus(logged_in=True, auth_method="google")
         return AuthStatus(
             logged_in=False,
-            error=out.combined_text[:160] or f"exit_{out.exit_code}",
+            error=_auth_error_text(out.combined_text) or f"exit_{out.exit_code}",
         )
 
     def read_limits(
@@ -131,6 +138,14 @@ class AntigravityAdapter:
             is_network_error=is_net,
             error_summary=summary,
         )
+
+
+def _auth_error_text(text: str) -> str:
+    """Prefer the `Error:` line over the keyring fallback warning `agy` logs before it."""
+    for line in text.splitlines():
+        if line.startswith("Error:"):
+            return line[:160]
+    return text[:160]
 
 
 def parse_agy_usage_json(

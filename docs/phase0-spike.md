@@ -8,12 +8,13 @@ Verified on Ubuntu Linux (`Python 3.14.4`, `sqlite3`, `systemd`) against install
 1. **No OS-user (`useradd` / `sudo`) required by default:**
    - Running `HOME=/path/to/profile agy ...` isolates all state under `/path/to/profile/.gemini/antigravity-cli` and `/path/to/profile/.gemini/config`.
    - When `longtd` was signed in globally, running `HOME=/tmp/empty agy usage` cleanly reported `Please sign in to view account usage` without leaking or touching the host user's credentials.
+   - **Correction (2026-12-28):** `HOME` alone does **not** isolate logins when a desktop keyring is reachable. `agy` stores one token per OS user there, so two signed-in profiles both resolved to the most recent account. The empty-`HOME` check above missed this because it never signed in to a second profile. Set `DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent` for both login and later calls; unsetting the variable is not enough, because `agy` still finds the bus.
    - Always pass `--no-server` on `agy -p` calls so `agy` uses an embedded language server rather than attaching to a shared background server process across accounts.
    - *(Optional `os_user` support can still be retained for users who prefer strict UID-level separation).*
 2. **Headless VPS Sign-In Supported Out-of-the-Box:**
-   - `HOME=~/.wake/agy/<account> agy login --no-browser` prints an OAuth URL and accepts the pasted authorization code in SSH without needing X11 or port forwarding.
+   - `HOME=~/.wake/agy/<account> DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent agy login --no-browser` prints an OAuth URL and accepts the pasted authorization code in SSH without needing X11 or port forwarding.
 3. **Zero-Token Auth Check:**
-   - `HOME=~/.wake/agy/<account> agy login --status` exits `0` when signed in and `1` otherwise.
+   - `HOME=~/.wake/agy/<account> DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent agy login --status` exits `0` when signed in and `1` otherwise.
 4. **Zero-Token Structured Quota API (`agy usage --json`):**
    - Native subcommand `agy usage --json` executes in `<1s` with `total_tokens: 0` (superior to `agy -p /usage`).
    - Returns structured buckets under `command.data.groups[].buckets[]`:
@@ -27,7 +28,8 @@ Verified on Ubuntu Linux (`Python 3.14.4`, `sqlite3`, `systemd`) against install
 
 ### Verified Wake Command (`agy`)
 ```bash
-HOME="$PROFILE_DIR" agy --no-server --disable-slash-commands \
+HOME="$PROFILE_DIR" DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent \
+  agy --no-server --disable-slash-commands \
   --model "$MODEL_SLUG" --effort low \
   -p "Reply only: OK" --output-format json --print-timeout 2m
 ```

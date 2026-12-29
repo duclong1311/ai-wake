@@ -26,6 +26,7 @@ accounts:
     burn_hours: 3.0
 
   # 2. Antigravity CLI accounts (isolated via HOME=<home> --no-server, or optional os_user)
+  #    Sign in with the README command: a plain `agy login` uses the shared system keyring
   - id: agy-personal-gemini
     tool: antigravity
     home: ~/.wake/agy/personal

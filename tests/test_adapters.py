@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from wake.adapters.antigravity import AntigravityAdapter, parse_agy_usage_json
+from wake.adapters.antigravity import (
+    KEYRING_BLOCKED_DBUS_ADDRESS,
+    AntigravityAdapter,
+    parse_agy_usage_json,
+)
 from wake.adapters.claude import ClaudeAdapter
 from wake.adapters.codex import CodexAdapter, parse_codex_app_server_output
 from wake.adapters.runner import CmdOutput, classify_failure, parse_timestamp
@@ -125,6 +130,50 @@ def test_antigravity_invocation_isolation_and_ping(
     os_cmd = captured["cmd"]
     assert isinstance(os_cmd, list)
     assert os_cmd[:5] == ["sudo", "-n", "-u", "agy2", "-H"]
+
+
+@pytest.mark.parametrize("method", ["check_auth", "read_limits", "send_ping"])
+def test_antigravity_home_profiles_never_reach_shared_keyring(
+    method: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host_bus = "unix:path=/run/user/1000/bus"
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", host_bus)
+    envs: list[dict[str, str]] = []
+
+    def fake_run_cli(cmd: list[str], *, env: dict[str, str], **kwargs: object) -> CmdOutput:
+        envs.append(env)
+        return CmdOutput(exit_code=0, stdout="{}", stderr="", duration_ms=1)
+
+    monkeypatch.setattr("wake.adapters.antigravity.run_cli", fake_run_cli)
+    adapter = AntigravityAdapter()
+    homes = [tmp_path / "a", tmp_path / "b"]
+    for home in homes:
+        getattr(adapter, method)(AccountConfig(id=home.name, tool="antigravity", home=home))
+
+    assert [e["HOME"] for e in envs] == [str(h) for h in homes]
+    # Must be set to an unreachable bus, not unset: agy finds the bus on its own.
+    assert [e["DBUS_SESSION_BUS_ADDRESS"] for e in envs] == [KEYRING_BLOCKED_DBUS_ADDRESS] * 2
+    # The override is limited to the subprocess, so notify-send keeps the real bus.
+    assert os.environ["DBUS_SESSION_BUS_ADDRESS"] == host_bus
+
+
+def test_antigravity_auth_error_skips_keyring_fallback_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stderr = (
+        "W1228 18:45:03.879618       1 composite_token_storage.go:987] Failed to load stored "
+        "token from keyring, falling back to file: dial unix /nonexistent: connect: no such file "
+        "or directory\n"
+        "Error: not signed in; run 'agy login' to sign in"
+    )
+    monkeypatch.setattr(
+        "wake.adapters.antigravity.run_cli",
+        lambda cmd, **kwargs: CmdOutput(exit_code=1, stdout="", stderr=stderr, duration_ms=1),
+    )
+    account = AccountConfig(id="agy", tool="antigravity", home=tmp_path / "agy")
+    auth = AntigravityAdapter().check_auth(account)
+    assert auth.logged_in is False
+    assert auth.error == "Error: not signed in; run 'agy login' to sign in"
 
 
 def test_claude_adapter_strips_api_keys_avoids_bare_and_reads_statusline(
