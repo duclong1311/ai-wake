@@ -12,7 +12,8 @@ from typing import Any
 import httpx
 import pytest
 
-from wake.adapters.base import AuthStatus, LimitSnapshot, PingResult
+from wake.adapters.base import AuthStatus, LimitSnapshot, PingResult, WindowQuota
+from wake.cli import main
 from wake.config import RuntimeSettings
 from wake.db import RunRecord, StateDB, acquire_account_lock
 from wake.web import create_app
@@ -28,12 +29,13 @@ class FakeAdapter:
         default_factory=lambda: PingResult(ok=True, exit_code=0, duration_ms=5, tokens_used=406)
     )
     pings: int = 0
+    limits: list[LimitSnapshot] = field(default_factory=list)
 
     def check_auth(self, account: object) -> AuthStatus:
         return AuthStatus(logged_in=self.logged_in)
 
     def read_limits(self, account: object) -> list[LimitSnapshot]:
-        return []
+        return self.limits
 
     def send_ping(self, account: object) -> PingResult:
         self.pings += 1
@@ -154,3 +156,78 @@ def test_failed_ping_is_reported_and_opens_nothing(
     assert card["pools"][0]["five_hour_open"] is False
     assert card["timeline"]["windows"] == []
     assert runs(settings)[0].error_summary == "quota reached"
+
+
+def _claude_reading(five_hour: WindowQuota | None, fetched_at: datetime) -> LimitSnapshot:
+    return LimitSnapshot(
+        account_id="main",
+        tool="claude",
+        five_hour=five_hour,
+        weekly=WindowQuota(window="weekly", used_percent=1.0, remaining_percent=99.0),
+        fetched_at=fetched_at,
+    )
+
+
+@pytest.mark.parametrize("stale_five_hour", [False, True])
+@pytest.mark.parametrize("reader", ["refresh one", "refresh all", "wake test"])
+def test_reading_quota_does_not_forget_the_window_a_ping_opened(
+    settings: RuntimeSettings,
+    adapter: FakeAdapter,
+    post: Post,
+    monkeypatch: pytest.MonkeyPatch,
+    reader: str,
+    stale_five_hour: bool,
+) -> None:
+    """Claude's file is only rewritten in an interactive session, so it predates our ping."""
+    before = datetime.now(UTC) - timedelta(hours=1)
+    ended = WindowQuota(window="5h", used_percent=0.0, remaining_percent=100.0, resets_at=before)
+    adapter.limits = [_claude_reading(ended if stale_five_hour else None, before)]
+    assert post().status_code == 200
+
+    # Past the few minutes in which any reading is distrusted
+    db = StateDB(settings.db_path)
+    opened = datetime.now(UTC) - timedelta(minutes=8)
+    db.upsert_window(
+        account_id="main", opened_at=opened, resets_at=opened + timedelta(hours=5), source="estimated"
+    )
+
+    if reader == "wake test":
+        monkeypatch.setenv("AI_WAKE_STATE_DIR", str(settings.state_dir))
+        monkeypatch.setattr("wake.cli.build_default_adapters", lambda *_: {"claude": adapter})
+        assert main(["-c", str(settings.config_path), "test", "main"]) == 0
+    else:
+        app = create_app(settings, adapters_override={"claude": adapter})
+
+        async def _refresh() -> None:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                params = {"account_id": "main"} if reader == "refresh one" else {}
+                assert (await client.post("/api/refresh", params=params)).status_code == 200
+
+        asyncio.run(_refresh())
+
+    win = db.get_window("main")
+    assert win is not None
+    assert win.resets_at == opened + timedelta(hours=5)
+    assert win.weekly_used_percent == 1.0
+    assert post().status_code == 409
+    assert adapter.pings == 1
+
+
+def test_a_newer_reading_still_replaces_the_estimate(
+    settings: RuntimeSettings, adapter: FakeAdapter, post: Post
+) -> None:
+    assert post().status_code == 200
+    now = datetime.now(UTC)
+    real = WindowQuota(
+        window="5h",
+        used_percent=3.0,
+        remaining_percent=97.0,
+        resets_at=now + timedelta(hours=4),
+        is_open=True,
+    )
+    adapter.limits = [_claude_reading(real, now)]
+    assert "already has a window open" in post().json()["detail"]
+    win = StateDB(settings.db_path).get_window("main")
+    assert win is not None
+    assert (win.source, win.resets_at) == ("cli", now + timedelta(hours=4))

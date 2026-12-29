@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal, Protocol
 
-from wake.adapters.base import PingResult, ToolType, WakeAdapter
+from wake.adapters.base import LimitSnapshot, PingResult, ToolType, WakeAdapter
 from wake.config import AccountConfig, AppConfig
 from wake.db import AccountLockBusyError, SlotRecord, StateDB, WindowRecord, acquire_account_lock
 from wake.scheduler import compute_remaining_work_hours, plan_account_day
@@ -207,17 +207,26 @@ class WakeEngine:
         except (OSError, RuntimeError, ValueError):
             snapshots = []
 
+        self.store_snapshots(snapshots, utc_now)
+        return self.db.get_window(account.id, account.model_pool)
+
+    def store_snapshots(self, snapshots: list[LimitSnapshot], utc_now: datetime) -> None:
+        """Save quota readings. Always use this for them: it keeps windows only we know about."""
         for snap in snapshots:
-            # Preserve an active estimated 5h window if CLI hasn't reported one yet (e.g. Claude)
-            # or still reports it as unopened moments after our ping (Antigravity)
+            # Preserve an active estimated 5h window if the CLI hasn't reported one (Claude), still
+            # reports it as unopened moments after our ping (Antigravity), or was read before the
+            # ping (Claude's status file is only rewritten during an interactive session)
             existing = self.db.get_window(snap.account_id, snap.model_pool)
-            just_pinged = (
+            predates_ping = (
                 existing is not None
                 and existing.opened_at is not None
-                and utc_now - existing.opened_at <= FRESH_ESTIMATE_GRACE
+                and (
+                    utc_now - existing.opened_at <= FRESH_ESTIMATE_GRACE
+                    or (snap.fetched_at is not None and snap.fetched_at <= existing.opened_at)
+                )
             )
             if (
-                (snap.five_hour is None or (not snap.five_hour.is_open and just_pinged))
+                (snap.five_hour is None or (not snap.five_hour.is_open and predates_ping))
                 and existing is not None
                 and existing.source == "estimated"
                 and existing.resets_at is not None
@@ -236,8 +245,6 @@ class WakeEngine:
                 )
             else:
                 self.db.save_limit_snapshot(snap, now=utc_now)
-
-        return self.db.get_window(account.id, account.model_pool)
 
     def _process_due_slot(
         self,

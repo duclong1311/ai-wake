@@ -321,8 +321,8 @@ def _cmd_test(
 
     snaps = adapter.read_limits(account)
     if snaps:
+        engine.store_snapshots(snaps, datetime.now(UTC))
         for s in snaps:
-            db.save_limit_snapshot(s)
             fh_str = (
                 f"{s.five_hour.used_percent:.1f}% used (open={s.five_hour.is_open})"
                 if s.five_hour

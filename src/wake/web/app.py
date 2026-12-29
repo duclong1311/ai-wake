@@ -415,8 +415,7 @@ def create_app(
             acc = app_cfg.get_account(account_id)
             adapter = engine.adapters.get(acc.tool)
             if adapter is not None:
-                for snap in adapter.read_limits(acc):
-                    db.save_limit_snapshot(snap, now=utc_now)
+                engine.store_snapshots(adapter.read_limits(acc), utc_now)
         else:
             engine.refresh_all_limits(now=utc_now)
         engine.ensure_daily_slots(now=utc_now)
