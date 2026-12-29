@@ -29,6 +29,8 @@ WINDOW_DURATION = timedelta(hours=5)
 CLI_VERIFY_TOLERANCE = timedelta(minutes=20)
 # Right after a ping the CLI may still look unopened; trust our own estimate for this long
 FRESH_ESTIMATE_GRACE = timedelta(minutes=5)
+# An alert that could not be sent is tried again every tick, until it is too old to be useful
+ALERT_RETRY_FOR = timedelta(hours=12)
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,12 +42,15 @@ class AlertEvent:
     title: str
     message: str
     metadata: dict[str, object] = field(default_factory=dict)
+    is_retry: bool = False
 
 
 class AlertSink(Protocol):
     """Notification sink interface (implemented by Telegram / desktop notifier)."""
 
-    def send(self, event: AlertEvent) -> None: ...
+    def send(self, event: AlertEvent) -> bool | None:
+        """Deliver the alert. Return False if that failed and it should be sent again later."""
+        ...
 
 
 class NullAlertSink:
@@ -119,6 +124,7 @@ class WakeEngine:
         """Execute one minute-tick across all configured accounts."""
         utc_now = (now or datetime.now(UTC)).astimezone(UTC)
         self.ensure_daily_slots(utc_now)
+        self._resend_alerts(utc_now)
 
         summary = TickSummary()
         accounts_by_id = {acc.id: acc for acc in self.config.accounts}
@@ -198,6 +204,13 @@ class WakeEngine:
         except AccountLockBusyError as exc:
             raise ManualPingRefused(f"{account.id} is already being pinged.") from exc
         return ping
+
+    def record_test_ping(self, account: AccountConfig, pinged_at: datetime) -> None:
+        """Save the window opened by a successful `wake test --send`."""
+        win = self.db.get_window(account.id, account.model_pool)
+        if win is not None and win.resets_at is not None and win.resets_at > pinged_at:
+            return  # a ping inside an open window does not open another one
+        self._verify_or_estimate_window(account, self.adapters[account.tool], pinged_at)
 
     def _refresh_account_limits(
         self, account: AccountConfig, adapter: WakeAdapter, utc_now: datetime
@@ -321,8 +334,9 @@ class WakeEngine:
             return
 
         # Step 4: Weekly remaining quota below floor (default < 15%)
-        if win is not None and win.weekly_used_percent is not None:
-            weekly_remaining = max(0.0, 100.0 - win.weekly_used_percent)
+        weekly_used = win.weekly_used_at(utc_now) if win is not None else None
+        if win is not None and weekly_used is not None:
+            weekly_remaining = max(0.0, 100.0 - weekly_used)
             if weekly_remaining < account.weekly_floor_percent:
                 self.db.update_slot(
                     slot.id,
@@ -583,5 +597,19 @@ class WakeEngine:
     def _emit_once(self, *, alert_key: str, event: AlertEvent, utc_now: datetime) -> int:
         if not self.db.should_send_alert(alert_key, event.account_id, now=utc_now):
             return 0
-        self.alert_sink.send(event)
+        if self.alert_sink.send(event) is False:
+            self.db.save_unsent_alert(
+                alert_key,
+                kind=event.kind,
+                account_id=event.account_id,
+                title=event.title,
+                message=event.message,
+                now=utc_now,
+            )
         return 1
+
+    def _resend_alerts(self, utc_now: datetime) -> None:
+        for alert_key, fields in self.db.list_unsent_alerts(since=utc_now - ALERT_RETRY_FOR):
+            if self.alert_sink.send(AlertEvent(**fields, is_retry=True)) is False:
+                return  # still unreachable: keep the rest for the next tick
+            self.db.delete_unsent_alert(alert_key)

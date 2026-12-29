@@ -18,6 +18,7 @@ RATE_LIMIT_KEYWORDS: tuple[str, ...] = (
     "quota exceeded",
     "quota exhausted",
     "limit reached",
+    "hit your",  # Claude: "You've hit your session limit", "You've hit your limit", ...
     "too many requests",
     "http 429",
     "status 429",
