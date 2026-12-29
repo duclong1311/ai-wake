@@ -33,6 +33,12 @@ class WindowRecord:
     source: QuotaSource
     updated_at: datetime
 
+    def weekly_used_at(self, now: datetime) -> float | None:
+        """Weekly usage at `now`: nothing is used yet once the stored week is over."""
+        if self.weekly_resets_at is not None and self.weekly_resets_at <= now:
+            return None if self.weekly_used_percent is None else 0.0
+        return self.weekly_used_percent
+
 
 @dataclass(slots=True)
 class SlotRecord:
@@ -106,6 +112,15 @@ CREATE TABLE IF NOT EXISTS alert_log (
     alert_key TEXT PRIMARY KEY,
     account_id TEXT NOT NULL,
     sent_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS unsent_alerts (
+    alert_key TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    created_at TEXT NOT NULL
 );
 """
 
@@ -423,6 +438,40 @@ class StateDB:
                 (alert_key, account_id, ts),
             )
             return cur.rowcount == 1
+
+    def save_unsent_alert(
+        self,
+        alert_key: str,
+        *,
+        kind: str,
+        account_id: str,
+        title: str,
+        message: str,
+        now: datetime,
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO unsent_alerts (
+                    alert_key, kind, account_id, title, message, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (alert_key, kind, account_id, title, message, _to_iso(now)),
+            )
+
+    def list_unsent_alerts(self, *, since: datetime) -> list[tuple[str, dict[str, str]]]:
+        """Return (alert_key, event fields), oldest first, and forget those from before `since`."""
+        with self._connect() as conn:
+            conn.execute("DELETE FROM unsent_alerts WHERE created_at < ?", (_to_iso(since),))
+            rows = conn.execute(
+                "SELECT * FROM unsent_alerts ORDER BY created_at, rowid"
+            ).fetchall()
+        fields = ("kind", "account_id", "title", "message")
+        return [(r["alert_key"], {name: r[name] for name in fields}) for r in rows]
+
+    def delete_unsent_alert(self, alert_key: str) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM unsent_alerts WHERE alert_key = ?", (alert_key,))
 
 
 @contextmanager

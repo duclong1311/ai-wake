@@ -6,8 +6,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Header, HTTPException, Query
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, Header, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, JSONResponse
 
 from wake import __version__
 from wake.adapters import WakeAdapter, build_default_adapters
@@ -41,8 +41,9 @@ def evaluate_pool_alerts(
     weekly_floor_active = False
     underuse: dict[str, Any] | None = None
 
-    if win.weekly_used_percent is not None:
-        wk_rem = max(0.0, 100.0 - win.weekly_used_percent)
+    weekly_used = win.weekly_used_at(utc_now)
+    if weekly_used is not None:
+        wk_rem = max(0.0, 100.0 - weekly_used)
         if account.mode == "wake" and wk_rem < account.weekly_floor_percent:
             weekly_floor_active = True
 
@@ -60,7 +61,7 @@ def evaluate_pool_alerts(
                 tier = "48h"
             elif 48.0 < hours_left <= 84.0:
                 elapsed_pct = max(0.0, min(100.0, ((168.0 - hours_left) / 168.0) * 100.0))
-                if (elapsed_pct - win.weekly_used_percent) >= u_cfg.pacing_gap_percent:
+                if (elapsed_pct - weekly_used) >= u_cfg.pacing_gap_percent:
                     tier = "pacing"
 
             if tier is not None:
@@ -156,11 +157,8 @@ def build_dashboard_payload(
                 )
 
                 wk_open = w.weekly_resets_at is not None and w.weekly_resets_at > utc_now
-                wk_used = (
-                    round(w.weekly_used_percent, 1)
-                    if (w.weekly_used_percent is not None and (wk_open or w.weekly_resets_at is None))
-                    else (0.0 if w.weekly_used_percent is not None else None)
-                )
+                weekly_used = w.weekly_used_at(utc_now)
+                wk_used = round(weekly_used, 1) if weekly_used is not None else None
                 wk_rem = round(max(0.0, 100.0 - wk_used), 1) if wk_used is not None else None
                 wk_secs = (
                     int((w.weekly_resets_at - utc_now).total_seconds())
@@ -376,6 +374,11 @@ def create_app(
         version=__version__,
         docs_url="/api/docs",
     )
+
+    @app.exception_handler(ConfigError)
+    def show_config_error(request: Request, exc: ConfigError) -> JSONResponse:
+        # The page shows `detail`, so a typo in accounts.yaml can be fixed without reading logs
+        return JSONResponse(status_code=503, content={"detail": str(exc)})
 
     def _load_ctx() -> tuple[AppConfig, StateDB, WakeEngine]:
         if not settings.config_path.is_file():

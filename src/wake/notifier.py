@@ -48,8 +48,8 @@ class TelegramNotifier:
         self.timeout_sec = timeout_sec
         self._transport = transport
 
-    def send(self, event: AlertEvent) -> None:
-        self.send_result(event)
+    def send(self, event: AlertEvent) -> bool:
+        return self.send_result(event)
 
     def send_result(self, event: AlertEvent) -> bool:
         url = f"{self.api_base}/bot{self._bot_token}/sendMessage"
@@ -69,7 +69,7 @@ class TelegramNotifier:
                     )
                     return False
                 return True
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
             # Never leak bot token in URL error strings
             safe_err = str(exc).replace(self._bot_token, "<REDACTED>")
             print(f"[ai-wake telegram] send failed: {safe_err}", file=sys.stderr)
@@ -88,7 +88,8 @@ class DesktopNotifier:
         )
 
     def send(self, event: AlertEvent) -> None:
-        if not self.is_available():
+        # A retry is for Telegram: this alert was already shown here the first time
+        if event.is_retry or not self.is_available():
             return
         urgency = "critical" if event.kind in ("auth_expired", "ping_failed") else "normal"
         try:
@@ -108,9 +109,9 @@ class CompositeNotifier:
     def __init__(self, sinks: Sequence[AlertSink]) -> None:
         self.sinks = list(sinks)
 
-    def send(self, event: AlertEvent) -> None:
-        for sink in self.sinks:
-            sink.send(event)
+    def send(self, event: AlertEvent) -> bool:
+        results = [sink.send(event) for sink in self.sinks]
+        return False not in results
 
 
 def build_notifier(settings: RuntimeSettings, *, include_desktop: bool = True) -> AlertSink:

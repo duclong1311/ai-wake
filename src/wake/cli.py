@@ -168,9 +168,8 @@ def _collect_status_rows(
         for w in acc_wins:
             fh_open = w.resets_at is not None and w.resets_at > utc_now
             fh_used = round(w.used_percent, 1) if fh_open else 0.0
-            wk_used = (
-                round(w.weekly_used_percent, 1) if w.weekly_used_percent is not None else None
-            )
+            weekly_used = w.weekly_used_at(utc_now)
+            wk_used = round(weekly_used, 1) if weekly_used is not None else None
             wk_rem = round(max(0.0, 100.0 - wk_used), 1) if wk_used is not None else None
             rows.append(
                 {
@@ -359,6 +358,7 @@ def _cmd_test(
         if not auth.logged_in:
             print("  4. Live ping:   ABORTED (account is not logged in)", file=sys.stderr)
             return 1
+        started_at = datetime.now(UTC)
         try:
             with acquire_account_lock(settings.locks_dir, account.id):
                 res = adapter.send_ping(account)
@@ -368,7 +368,7 @@ def _cmd_test(
         db.record_run(
             account_id=account.id,
             slot_id=None,
-            started_at=datetime.now(UTC),
+            started_at=started_at,
             duration_ms=res.duration_ms,
             exit_code=res.exit_code,
             tokens_used=res.tokens_used,
@@ -379,6 +379,8 @@ def _cmd_test(
             f"duration={res.duration_ms}ms tokens={res.tokens_used} "
             f"err={res.error_summary}"
         )
+        if res.ok:
+            engine.record_test_ping(account, started_at)
         return 0 if res.ok else 1
 
     return 0

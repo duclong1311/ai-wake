@@ -176,6 +176,14 @@ def parse_days(raw_days: Any) -> tuple[int, ...]:
     return tuple(sorted(result))
 
 
+def _number(values: dict[str, Any], key: str, default: float, *, owner: str = "") -> float:
+    raw = values.get(key, default)
+    try:
+        return float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{owner}{key} must be a number, got {raw!r}") from exc
+
+
 def parse_underuse_warning(
     raw: Any, base: UnderuseWarningConfig | None = None
 ) -> UnderuseWarningConfig:
@@ -184,9 +192,9 @@ def parse_underuse_warning(
         return b
     if not isinstance(raw, dict):
         raise ConfigError("'underuse_warning' must be a mapping")
-    w48 = float(raw.get("warn_48h_remaining_percent", b.warn_48h_remaining_percent))
-    w24 = float(raw.get("warn_24h_remaining_percent", b.warn_24h_remaining_percent))
-    gap = float(raw.get("pacing_gap_percent", b.pacing_gap_percent))
+    w48 = _number(raw, "warn_48h_remaining_percent", b.warn_48h_remaining_percent)
+    w24 = _number(raw, "warn_24h_remaining_percent", b.warn_24h_remaining_percent)
+    gap = _number(raw, "pacing_gap_percent", b.pacing_gap_percent)
     for name, val in (
         ("warn_48h_remaining_percent", w48),
         ("warn_24h_remaining_percent", w24),
@@ -254,11 +262,11 @@ def load_config(path: str | Path) -> AppConfig:
     default_work = parse_work_intervals(
         defaults.get("work", ["09:00-12:00", "13:30-18:00"])
     )
-    default_floor = float(defaults.get("weekly_floor_percent", 15.0))
+    default_floor = _number(defaults, "weekly_floor_percent", 15.0)
     if not (0.0 <= default_floor <= 100.0):
         raise ConfigError("weekly_floor_percent must be between 0 and 100")
 
-    default_catchup = int(defaults.get("catchup_minutes", 30))
+    default_catchup = int(_number(defaults, "catchup_minutes", 30))
     if default_catchup < 1:
         raise ConfigError("catchup_minutes must be >= 1")
 
@@ -313,17 +321,18 @@ def load_config(path: str | Path) -> AppConfig:
                 f"Account {acc_id!r} must specify 'home' (or 'os_user' for antigravity)"
             )
 
-        burn_hours = float(item.get("burn_hours", 2.5))
+        owner = f"Account {acc_id!r}: "
+        burn_hours = _number(item, "burn_hours", 2.5, owner=owner)
         if burn_hours <= 0:
             raise ConfigError(f"Account {acc_id!r}: burn_hours must be > 0")
 
         days = parse_days(item["days"]) if "days" in item else default_days
         work = parse_work_intervals(item["work"]) if "work" in item else default_work
-        floor = float(item.get("weekly_floor_percent", default_floor))
+        floor = _number(item, "weekly_floor_percent", default_floor, owner=owner)
         if not (0.0 <= floor <= 100.0):
             raise ConfigError(f"Account {acc_id!r}: weekly_floor_percent must be 0..100")
 
-        catchup = int(item.get("catchup_minutes", default_catchup))
+        catchup = int(_number(item, "catchup_minutes", default_catchup, owner=owner))
         if catchup < 1:
             raise ConfigError(f"Account {acc_id!r}: catchup_minutes must be >= 1")
 
