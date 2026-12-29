@@ -83,6 +83,27 @@ accounts:
     assert acc.model_pool == "3p"
 
 
+def test_track_other_pools_default_override_and_validation(tmp_path: Path) -> None:
+    cfg_file = tmp_path / "accounts.yaml"
+    accounts = """
+accounts:
+  - {id: a, tool: antigravity, home: /tmp/a}
+  - {id: b, tool: antigravity, home: /tmp/b, track_other_pools: true}
+"""
+    cfg_file.write_text(accounts, encoding="utf-8")
+    assert load_config(cfg_file).get_account("a").tracks_pool("3p") is True
+
+    cfg_file.write_text("defaults: {track_other_pools: false}" + accounts, encoding="utf-8")
+    cfg = load_config(cfg_file)
+    assert cfg.get_account("a").tracks_pool("3p") is False
+    assert cfg.get_account("a").tracks_pool("gemini") is True
+    assert cfg.get_account("b").tracks_pool("3p") is True
+
+    cfg_file.write_text("defaults: {track_other_pools: 'false'}" + accounts, encoding="utf-8")
+    with pytest.raises(ConfigError, match="track_other_pools"):
+        load_config(cfg_file)
+
+
 def test_load_runtime_settings_from_dotenv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
     monkeypatch.delenv("AI_WAKE_DASHBOARD_PORT", raising=False)

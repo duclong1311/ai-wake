@@ -6,6 +6,7 @@ defaults:
   work: ["09:00-12:00", "13:30-18:00"]
   weekly_floor_percent: 15          # Stop waking when weekly remaining < 15%
   catchup_minutes: 30               # Skip & re-plan if delayed > 30 minutes
+  track_other_pools: true           # Antigravity: false = only track each account's model_pool
   underuse_warning:
     enabled: true
     warn_48h_remaining_percent: 40  # Warn via Telegram if <= 48h to reset and > 40% weekly left

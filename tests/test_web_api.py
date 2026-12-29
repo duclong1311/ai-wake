@@ -6,6 +6,7 @@ import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -17,9 +18,11 @@ from wake.adapters.base import (
     WakeAdapter,
     WindowQuota,
 )
-from wake.config import RuntimeSettings
+from wake.cli import _collect_status_rows
+from wake.config import AccountConfig, AppConfig, RuntimeSettings, parse_work_intervals
 from wake.db import StateDB
 from wake.web import create_app
+from wake.web.app import build_dashboard_payload
 
 
 @dataclass
@@ -220,3 +223,37 @@ def test_dashboard_returns_503_when_config_missing(tmp_path: Path) -> None:
             assert res.status_code == 503
 
     asyncio.run(_check_503())
+
+
+def test_untracked_pool_rows_already_stored_are_hidden(tmp_path: Path) -> None:
+    db = StateDB(tmp_path / "state.db")
+    now = datetime.now(UTC)
+    for pool in ("gemini", "3p"):
+        db.upsert_window(
+            account_id="agy",
+            model_pool=pool,
+            opened_at=now,
+            resets_at=now + timedelta(hours=5),
+            used_percent=1.0,
+            weekly_used_percent=95.0,
+            weekly_resets_at=now + timedelta(days=3),
+            source="cli",
+            now=now,
+        )
+
+    def pools(track: bool) -> tuple[list[str], list[object]]:
+        acc = AccountConfig(
+            id="agy",
+            tool="antigravity",
+            home=tmp_path,
+            model_pool="gemini",
+            work=parse_work_intervals(["09:00-12:00"]),
+            track_other_pools=track,
+        )
+        cfg = AppConfig(timezone_name="UTC", timezone=ZoneInfo("UTC"), accounts=(acc,))
+        payload = build_dashboard_payload(cfg, db, now=now)
+        status = _collect_status_rows(cfg, db, now)
+        return [p["model_pool"] for p in payload["cards"][0]["pools"]], [r["model_pool"] for r in status]
+
+    assert pools(True) == (["gemini", "3p"], ["3p", "gemini"])
+    assert pools(False) == (["gemini"], ["gemini"])
