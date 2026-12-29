@@ -14,7 +14,7 @@ Open-source multi-account **5-hour quota wake-up scheduler**, **Telegram quota a
 
 ## Why `ai-wake`?
 
-Subscription coding agents with a rolling **5-hour quota window** start their 5-hour countdown on your **first prompt**. Opening your first window at `09:00` when you sit down to work often leaves you rate-limited mid-morning and mid-afternoon—whereas sending a 1-token wake ping at an optimal early time (e.g., `06:30`) aligns resets right when your active coding session exhausts a window, unlocking **+1 to +2 extra working hours per day** without increasing weekly spend.
+Subscription coding agents with a rolling **5-hour quota window** start their 5-hour countdown on your **first prompt**. Opening your first window at `09:00` when you sit down to work often leaves you rate-limited mid-morning and mid-afternoon—whereas sending a short wake ping at an optimal early time (e.g., `06:30`) aligns resets right when your active coding session exhausts a window, unlocking **+1 to +2 extra working hours per day** for a small weekly quota cost (see [What a wake ping costs](#what-a-wake-ping-costs)).
 
 At the same time, **weekly quota is the real ceiling**—waking blindly every 5 hours burns through your weekly allowance in 1–2 days. `ai-wake` solves both sides:
 
@@ -25,6 +25,23 @@ At the same time, **weekly quota is the real ceiling**—waking blindly every 5 
 | **3.0 h** | 6.0 h | **7.0 h** (`07:00, 12:00, 17:00`) | **+1.0 h / day** |
 | **3.5 h** | 7.0 h | **7.5 h** (`07:00, 12:00, 17:00`) | **+0.5 h / day** |
 | **4.0 h** | 7.5 h | **7.5 h** *(0 pings — automatically sends nothing)* | Optimal as-is |
+
+### What a wake ping costs
+
+The prompt is only `Reply only: OK`, but a ping is **not** a 1-token request. Coding CLIs send their own instructions and tool definitions along with every prompt, and those count as input tokens.
+
+Measured with `agy` 1.6.4 on two Google AI Pro accounts (2026-12-29, one ping each, `gemini` pool):
+
+| | Per ping |
+| --- | --- |
+| Total tokens | **~11,600** (one ping in detail: 11,611 input + 11 output) |
+| Quota used | **~1% of the 5h window and ~1% of the weekly quota** |
+
+In that request, the built-in system instructions took about 15 KB and the definitions of 15 tools (read/edit files, run commands, subagents, and so on) about 33 KB. The user message was under 0.5 KB, so shortening the prompt would save almost nothing.
+
+At 3 pings a day, 5 days a week, that is roughly 174,000 tokens, or **about 15% of the weekly quota** per account. This is an estimate: the cost depends on your plan, model and CLI version. Claude Code and Codex have not been measured. To see your own numbers, run `wake test <account_id> --send`, then `wake refresh`.
+
+If you usually run out of weekly quota before the 5h limit gets in your way, set `mode: monitor_only` for that account.
 
 ---
 
@@ -52,7 +69,7 @@ Before sending any wake ping, `wake tick` checks in strict order:
 3. **Active 5h Window Check:** Skips if a 5h window is already open (or reschedules to `resets_at + 1m` if `< 10m` left).
 4. **Weekly Floor Guard:** Pauses wake-ups and alerts Telegram when weekly remaining drops below `weekly_floor_percent` (default `15%`).
 5. **Zero-Token Auth Check:** Verifies login validity (and warns 48h *before* session expiry when `loginExpiresAt` is available).
-6. **Per-Account Lock & Minimal Ping:** Acquires non-blocking `filelock`, strips pay-as-you-go API key env vars (`ANTHROPIC_API_KEY`, `CODEX_API_KEY`), sends a 1-token prompt, verifies the new 5h window, and retries transient network errors up to 5 times within 30 minutes.
+6. **Per-Account Lock & Minimal Ping:** Acquires non-blocking `filelock`, strips pay-as-you-go API key env vars (`ANTHROPIC_API_KEY`, `CODEX_API_KEY`), sends a one-line prompt (`Reply only: OK`), verifies the new 5h window, and retries transient network errors up to 5 times within 30 minutes.
 
 ---
 
@@ -138,7 +155,7 @@ If two profiles show the same email, they share one login: keep only one of them
 # Preview optimal simulated wake-up times
 wake plan
 
-# Test auth & quota reading (add --notify to test Telegram, --send for a live 1-token ping)
+# Test auth & quota reading (add --notify to test Telegram, --send for a live ping, which uses quota)
 wake test agy-personal-gemini --notify
 
 # Refresh all CLI quotas and print terminal table
