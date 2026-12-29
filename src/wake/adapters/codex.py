@@ -82,7 +82,7 @@ class CodexAdapter:
                         "id": 1,
                         "method": "initialize",
                         "params": {
-                            "clientInfo": {"name": "ai-wake", "version": "0.2.0"},
+                            "clientInfo": {"name": "ai-wake", "version": "0.2.1"},
                         },
                     }
                 ),
