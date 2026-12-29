@@ -22,6 +22,9 @@ RATE_LIMIT_KEYWORDS: tuple[str, ...] = (
     "http 429",
     "status 429",
     "out of quota",
+    "quota reached",
+    "resource_exhausted",
+    "code 429",
 )
 
 NETWORK_ERROR_KEYWORDS: tuple[str, ...] = (
