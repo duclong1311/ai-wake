@@ -70,7 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Test auth, quota read, Telegram notification, or live ping for an account",
     )
     test_p.add_argument("account_id", help="Account ID from accounts.yaml")
-    test_p.add_argument("--send", action="store_true", help="Also send a real 1-token wake ping")
+    test_p.add_argument("--send", action="store_true", help="Also send a real wake ping (uses quota)")
     test_p.add_argument(
         "--notify",
         action="store_true",
