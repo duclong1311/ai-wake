@@ -32,6 +32,10 @@ DEFAULT_MODEL_BY_POOL: dict[str, str] = {
 # variable is not enough: `agy` still finds the bus on its own.
 KEYRING_BLOCKED_DBUS_ADDRESS = "unix:path=/nonexistent"
 
+# For an untouched 5h window `agy` can report a rolling `reset_time` of "now + 5h" instead of
+# omitting it. A full quota resetting this close to 5h from now is treated as not opened yet.
+UNOPENED_RESET_TOLERANCE = timedelta(minutes=2)
+
 
 class AntigravityAdapter:
     """Adapter for Google's official `agy` CLI (verified against agy v1.6.4+)."""
@@ -242,6 +246,13 @@ def _parse_agy_bucket(
         )
 
     span = timedelta(hours=5) if win_type == "5h" else timedelta(days=7)
+    if (
+        win_type == "5h"
+        and rem_frac >= 1.0
+        and resets_at is not None
+        and abs(resets_at - utc_now - span) <= UNOPENED_RESET_TOLERANCE
+    ):
+        resets_at = None
     is_open = resets_at is not None and resets_at > utc_now
     opened_at = (resets_at - span) if is_open and resets_at else None
     return WindowQuota(

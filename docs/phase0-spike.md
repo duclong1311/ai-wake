@@ -25,6 +25,7 @@ Verified on Ubuntu Linux (`Python 3.14.4`, `sqlite3`, `systemd`) against install
    - Each bucket includes:
      - `remaining_fraction`: float in `[0.0, 1.0]` (`used_percent = (1 - remaining_fraction) * 100`).
      - `reset_time`: ISO-8601 UTC string (e.g. `"2026-12-28T08:12:43Z"`). **Omitted when the window has not been opened yet** (`remaining_fraction == 1`).
+       - **Correction (2026-12-29):** it is not always omitted. For an unopened 5h window `agy` also returned `remaining_fraction: 1` with a `reset_time` that keeps moving at "now + 5h". `ai-wake` treats that combination as unopened, otherwise it would skip every wake ping.
 
 ### Verified Wake Command (`agy`)
 ```bash

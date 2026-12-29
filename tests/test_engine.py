@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -282,6 +283,64 @@ def test_step6_agy_quota_429_skips_without_retry_or_alert(
     engine.tick(due_time + timedelta(minutes=5))
     assert pings == 1
     assert alerts.events == []
+
+
+def test_agy_unopened_rolling_window_is_pinged_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    acc = AccountConfig(
+        id="agy-1", tool="antigravity", home=tmp_path / "agy1", model_pool="gemini", work=WORK
+    )
+    clock = datetime(2026, 12, 28, 6, 30, tzinfo=TZ).astimezone(UTC)
+    opened_at: datetime | None = None
+    server_registers_ping = False
+    pings = 0
+
+    def fake_run_cli(cmd: list[str], **kwargs: object) -> CmdOutput:
+        nonlocal pings, opened_at
+        stdout = ""
+        if "-p" in cmd:
+            pings += 1
+            opened_at = clock
+        elif "usage" in cmd:
+            # Quota stays at 100%; the reset time rolls until the server registers the ping
+            start = opened_at if (opened_at and server_registers_ping) else clock
+            bucket = {
+                "id": "gemini-5h",
+                "window": "5h",
+                "remaining_fraction": 1,
+                "reset_time": (start + timedelta(hours=5)).isoformat(),
+            }
+            group = {"name": "Gemini Models", "buckets": [bucket]}
+            stdout = json.dumps({"command": {"data": {"groups": [group]}}})
+        return CmdOutput(exit_code=0, stdout=stdout, stderr="", duration_ms=1)
+
+    monkeypatch.setattr("wake.adapters.antigravity.run_cli", fake_run_cli)
+    engine, db = _make_engine(tmp_path, acc, AntigravityAdapter(), MemoryAlerts())
+    engine.adapters["antigravity"].read_limits = lambda a: AntigravityAdapter.read_limits(  # type: ignore[method-assign]
+        AntigravityAdapter(), a, now=clock
+    )
+    expected_reset = clock + timedelta(hours=5)
+
+    assert engine.tick(clock).sent == 1
+    win = db.get_window("agy-1", "gemini")
+    assert win is not None and win.resets_at == expected_reset
+
+    # A refresh moments later still sees a rolling reset time, but must keep our window
+    clock += timedelta(minutes=1)
+    engine.refresh_all_limits(clock)
+    win = db.get_window("agy-1", "gemini")
+    assert win is not None and win.resets_at == expected_reset
+
+    # Once the reset time is fixed, the CLI value confirms the same window
+    server_registers_ping = True
+    clock += timedelta(minutes=10)
+    engine.refresh_all_limits(clock)
+    win = db.get_window("agy-1", "gemini")
+    assert win is not None and (win.source, win.resets_at) == ("cli", expected_reset)
+
+    engine.tick(clock)
+    assert pings == 1
 
 
 def test_weekly_underuse_warning_fires_for_monitor_only_account(tmp_path: Path) -> None:
