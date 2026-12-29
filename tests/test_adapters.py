@@ -282,6 +282,23 @@ def test_codex_app_server_parser_and_missing_binary(tmp_path: Path) -> None:
     assert auth.error == "binary_not_found:nonexistent-codex-bin-xyz"
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        # From `agy` 1.6.4 output (shortened) when the 5h quota is used up
+        'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota reached."}',
+        "RESOURCE_EXHAUSTED",
+        "request failed (code 429)",
+        "Individual quota reached.",
+    ],
+)
+def test_agy_quota_errors_are_rate_limits(message: str) -> None:
+    out = CmdOutput(exit_code=3, stdout="", stderr=message, duration_ms=1)
+    is_rate, is_net, _ = classify_failure(out)
+    assert is_rate is True
+    assert is_net is False
+
+
 def test_runner_error_classification_and_timestamps() -> None:
     rate_out = CmdOutput(exit_code=1, stdout="", stderr="Error: 5-hour usage limit reached", duration_ms=200)
     is_rate, is_net, _ = classify_failure(rate_out)

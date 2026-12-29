@@ -7,13 +7,18 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import pytest
+
+from wake.adapters.antigravity import AntigravityAdapter
 from wake.adapters.base import (
     AuthStatus,
     LimitSnapshot,
     PingResult,
     ToolType,
+    WakeAdapter,
     WindowQuota,
 )
+from wake.adapters.runner import CmdOutput
 from wake.config import AccountConfig, AppConfig, parse_work_intervals
 from wake.db import StateDB, acquire_account_lock
 from wake.engine import AlertEvent, WakeEngine
@@ -54,7 +59,7 @@ class MemoryAlerts:
 def _make_engine(
     tmp_path: Path,
     account: AccountConfig,
-    adapter: FakeAdapter,
+    adapter: WakeAdapter,
     alerts: MemoryAlerts,
 ) -> tuple[WakeEngine, StateDB]:
     cfg = AppConfig(timezone_name="Asia/Ho_Chi_Minh", timezone=TZ, accounts=(account,))
@@ -247,6 +252,36 @@ def test_step6_network_error_retries_up_to_limit_and_lock_busy_defers(tmp_path: 
     assert any(e.kind == "ping_failed" for e in alerts.events)
     slot = db.get_slots_for_date("claude-1", "2026-12-28")[0]
     assert slot.status == "failed"
+
+
+def test_step6_agy_quota_429_skips_without_retry_or_alert(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    acc = AccountConfig(
+        id="agy-1", tool="antigravity", home=tmp_path / "agy1", model_pool="gemini", work=WORK
+    )
+    pings = 0
+
+    def fake_run_cli(cmd: list[str], **kwargs: object) -> CmdOutput:
+        nonlocal pings
+        if "-p" not in cmd:  # login --status succeeds; usage --json returns no snapshot
+            return CmdOutput(exit_code=0, stdout="", stderr="", duration_ms=1)
+        pings += 1
+        err = 'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota reached."}'
+        return CmdOutput(exit_code=3, stdout="", stderr=err, duration_ms=1)
+
+    monkeypatch.setattr("wake.adapters.antigravity.run_cli", fake_run_cli)
+    alerts = MemoryAlerts()
+    engine, db = _make_engine(tmp_path, acc, AntigravityAdapter(), alerts)
+    due_time = datetime(2026, 12, 28, 6, 30, tzinfo=TZ).astimezone(UTC)
+
+    summary = engine.tick(due_time)
+    assert (summary.skipped, summary.retried, summary.failed) == (1, 0, 0)
+    assert db.get_slots_for_date("agy-1", "2026-12-28")[0].reason == "rate_limited"
+
+    engine.tick(due_time + timedelta(minutes=5))
+    assert pings == 1
+    assert alerts.events == []
 
 
 def test_weekly_underuse_warning_fires_for_monitor_only_account(tmp_path: Path) -> None:
