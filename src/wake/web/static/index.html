@@ -1,502 +1,410 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ai-wake · Multi-Account Quota Dashboard</title>
-  <style>
-    :root {
-      --bg: #0b1020;
-      --bg-card: #131a2e;
-      --bg-pool: #0f1526;
-      --border: #232f4d;
-      --text: #e6ecff;
-      --muted: #8f9ec4;
-      --accent: #6366f1;
-      --accent-hover: #818cf8;
-      --ok: #10b981;
-      --warn: #f59e0b;
-      --danger: #ef4444;
-      --info: #38bdf8;
-    }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
-      background: radial-gradient(circle at top, #151e38 0%, var(--bg) 55%);
-      color: var(--text);
-      min-height: 100vh;
-      padding: 24px 20px 48px;
-      line-height: 1.45;
-    }
-    .container { max-width: 1280px; margin: 0 auto; }
-    header {
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-      gap: 16px; margin-bottom: 24px; padding-bottom: 18px; border-bottom: 1px solid var(--border);
-    }
-    .brand { display: flex; align-items: center; gap: 12px; }
-    .brand-icon {
-      width: 38px; height: 38px; border-radius: 10px;
-      background: linear-gradient(135deg, #6366f1, #38bdf8);
-      display: grid; place-items: center; font-weight: 800; font-size: 17px; color: #fff;
-    }
-    .brand h1 { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
-    .brand p { font-size: 13px; color: var(--muted); }
-    .header-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-    .pill {
-      font-size: 12px; padding: 5px 10px; border-radius: 999px;
-      background: rgba(99, 102, 241, 0.14); border: 1px solid rgba(99, 102, 241, 0.35);
-      color: #c7d2fe; font-weight: 500;
-    }
-    button.btn {
-      cursor: pointer; border: 1px solid var(--border); background: var(--bg-card);
-      color: var(--text); font-size: 13px; font-weight: 600; padding: 8px 14px;
-      border-radius: 8px; display: inline-flex; align-items: center; gap: 7px;
-      transition: all 0.15s ease;
-    }
-    button.btn:hover { border-color: var(--accent-hover); }
-    button.btn-primary {
-      background: var(--accent); border-color: var(--accent); color: #fff;
-    }
-    button.btn-primary:hover { background: var(--accent-hover); }
-    button.btn:disabled { opacity: 0.55; cursor: wait; }
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ai-wake Usage Dashboard</title>
+<script>
+  // Before first paint, so the page never flashes in the wrong theme
+  (() => {
+    let saved = null;
+    try { saved = localStorage.getItem("ai-wake-theme"); } catch { /* storage blocked */ }
+    const dark = saved ? saved === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+  })();
+</script>
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #e9edf1; --panel: #fff; --ink: #16202b; --mute: #52606d; --line: #d3dae0;
+    --work: #eef2f6; --blue: #1f5fd6; --past: #b9cdf3; --on: #fff;
+    --amber: #a84a08; --amber-bg: #fdeede;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #0f151c; --panel: #18212b; --ink: #e8edf2; --mute: #9dabb8; --line: #2d3945;
+    --work: #202b37; --blue: #7aaaff; --past: #34507f; --on: #0f151c;
+    --amber: #ffab63; --amber-bg: #3a2716;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; padding: 28px clamp(16px, 3vw, 40px) 48px;
+    background: var(--bg); color: var(--ink);
+    font: 15px/1.4 "Hanken Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  h1, h2, h3, p, ul { margin: 0; padding: 0; }
+  .page { max-width: 1360px; margin: 0 auto; display: flex; flex-direction: column; gap: 28px; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; }
+  .group { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 700; }
+  .mute { color: var(--mute); }
 
-    .kpi-grid {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-      gap: 14px; margin-bottom: 22px;
-    }
-    .kpi {
-      background: var(--bg-card); border: 1px solid var(--border);
-      border-radius: 12px; padding: 16px 18px;
-    }
-    .kpi-label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
-    .kpi-value { font-size: 26px; font-weight: 700; margin-top: 6px; }
-    .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  button {
+    font: inherit; font-weight: 600; cursor: pointer; min-height: 44px; padding: 0 16px;
+    border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+  }
+  button:hover { border-color: var(--mute); }
+  button:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
+  button:disabled { opacity: 0.6; cursor: wait; }
+  button.main { background: var(--blue); border-color: var(--blue); color: var(--on); }
+  .filters { display: flex; flex-wrap: wrap; gap: 6px; }
+  .filters button { padding: 0 14px; background: transparent; border-color: var(--mute); }
+  .filters button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--panel); }
 
-    .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 18px; }
-    .tab {
-      cursor: pointer; font-size: 12.5px; font-weight: 600; padding: 6px 13px;
-      border-radius: 999px; border: 1px solid var(--border); background: transparent;
-      color: var(--muted); transition: all 0.15s;
-    }
-    .tab.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .hero { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 24px 56px; }
+  .hero > div { flex: 1 1 380px; min-width: 0; }
+  .hero > ul { flex: 1 1 480px; min-width: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+  h1 { font-size: clamp(30px, 3.6vw, 44px); line-height: 1.1; letter-spacing: -0.02em; text-wrap: balance; }
+  .hero p { margin-top: 14px; font-size: 17px; }
+  .notice { padding: 12px 16px; border-radius: 8px; background: var(--panel); overflow-wrap: anywhere; }
+  .notice.bad { background: var(--amber-bg); }
+  .notice.bad strong { color: var(--amber); }
+  #error { padding: 12px 16px; border-radius: 8px; background: var(--amber-bg); color: var(--amber); font-weight: 600; }
 
-    .cards-grid {
-      display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
-      gap: 16px; margin-bottom: 28px;
-    }
-    @media (max-width: 460px) {
-      .cards-grid { grid-template-columns: 1fr; }
-    }
-    .card {
-      background: var(--bg-card); border: 1px solid var(--border);
-      border-radius: 14px; padding: 18px; display: flex; flex-direction: column; gap: 14px;
-    }
-    .card.disabled { opacity: 0.58; }
-    .card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
-    .acc-title { font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
-    .badges { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-    .badge {
-      font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 6px;
-      text-transform: uppercase; letter-spacing: 0.04em;
-    }
-    .tool-claude { background: rgba(217, 119, 6, 0.2); color: #fbbf24; border: 1px solid rgba(251, 191, 36, 0.35); }
-    .tool-antigravity { background: rgba(56, 189, 248, 0.18); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); }
-    .tool-codex { background: rgba(16, 185, 129, 0.18); color: #34d399; border: 1px solid rgba(52, 211, 153, 0.35); }
-    .mode-wake { background: rgba(99, 102, 241, 0.2); color: #a5b4fc; }
-    .mode-monitor_only { background: rgba(148, 163, 184, 0.18); color: #cbd5e1; }
-    .mode-disabled { background: rgba(239, 68, 68, 0.16); color: #fca5a5; }
-    .gain-tag { font-size: 11.5px; color: #34d399; font-weight: 600; }
+  section { display: flex; flex-direction: column; gap: 14px; }
+  h2 { font-size: 21px; }
+  h3 { font-size: 17px; overflow-wrap: anywhere; }
+  .panel { background: var(--panel); border-radius: 12px; padding: 8px 24px 18px; }
+  .row {
+    display: grid; grid-template-columns: 176px minmax(0, 1fr) 168px 168px 44px;
+    column-gap: 24px; align-items: center;
+  }
+  .axis { height: 44px; color: var(--mute); font-size: 13px; font-weight: 600; }
+  .axis div { position: relative; height: 18px; }
+  .axis div span { position: absolute; transform: translateX(-50%); }
+  .account { padding: 18px 0; border-top: 1px solid var(--line); }
+  .account.pool { padding-top: 0; border-top: 0; }
+  .who .mute, .status { font-size: 14px; }
+  .status { margin-top: 4px; font-weight: 600; color: var(--mute); }
+  .status.open { color: var(--blue); }
+  .status.bad { color: var(--amber); }
 
-    .pool-box {
-      background: var(--bg-pool); border: 1px solid var(--border);
-      border-radius: 10px; padding: 13px; display: flex; flex-direction: column; gap: 11px;
-    }
-    .pool-header {
-      display: flex; justify-content: space-between; align-items: center;
-      font-size: 12px; color: var(--muted); font-weight: 600;
-    }
-    .pool-name { color: var(--text); text-transform: uppercase; letter-spacing: 0.05em; }
-    .src-tag {
-      font-size: 10px; padding: 1px 6px; border-radius: 4px;
-      background: rgba(148, 163, 184, 0.15); color: var(--muted);
-    }
+  .day { position: relative; }
+  .day > * { position: absolute; }
+  .hours { top: 0; bottom: 0; background: var(--work); border-radius: 4px; }
+  .win { top: 10px; height: 30px; border-radius: 5px; }
+  .win.open { background-color: var(--blue); }
+  .win.past { background-color: var(--past); }
+  .win.planned { border: 2px dashed var(--blue); }
+  .now { top: -4px; height: 48px; width: 2px; background: var(--ink); }
+  .ping { font-size: 13px; font-weight: 600; white-space: nowrap; color: var(--mute); }
+  .ping.next { color: var(--ink); }
+  .ping.bad { color: var(--amber); }
+  .ping.flip { transform: translateX(-100%); }
 
-    .meter { display: flex; flex-direction: column; gap: 5px; }
-    .meter-row { display: flex; justify-content: space-between; font-size: 12.5px; }
-    .meter-label { font-weight: 600; color: #cbd5e1; }
-    .meter-meta { color: var(--muted); font-variant-numeric: tabular-nums; }
-    .bar-track {
-      position: relative; height: 9px; border-radius: 999px;
-      background: #1b243d; overflow: hidden;
-    }
-    .bar-fill { height: 100%; border-radius: 999px; transition: width 0.35s ease; }
-    .fill-ok { background: linear-gradient(90deg, #10b981, #34d399); }
-    .fill-warn { background: linear-gradient(90deg, #f59e0b, #fbbf24); }
-    .fill-danger { background: linear-gradient(90deg, #ef4444, #f87171); }
-    .floor-line {
-      position: absolute; top: 0; bottom: 0; width: 2px;
-      background: rgba(255, 255, 255, 0.55);
-    }
+  .big { font-size: 26px; font-weight: 700; line-height: 1.1; }
+  .low { color: var(--amber); }
+  .meter { position: relative; margin: 8px 0 6px; height: 8px; border-radius: 4px; background: var(--line); }
+  .meter i { display: block; height: 100%; border-radius: 4px; background: var(--blue); }
+  .meter i.low { background: var(--amber); }
+  .meter b { position: absolute; top: -3px; height: 14px; width: 2px; background: var(--ink); }
+  .note, .lab { font-size: 13px; color: var(--mute); }
+  .lab { display: none; font-weight: 600; }
+  .sync { width: 44px; padding: 0; background: transparent; display: grid; place-items: center; }
 
-    .callout {
-      font-size: 12px; padding: 8px 10px; border-radius: 8px; line-height: 1.4;
-    }
-    .callout-floor {
-      background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.4); color: #fcd34d;
-    }
-    .callout-underuse {
-      background: rgba(56, 189, 248, 0.13); border: 1px solid rgba(56, 189, 248, 0.38); color: #bae6fd;
-    }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px 22px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 13px; color: var(--mute); }
+  .legend span { display: inline-flex; align-items: center; gap: 8px; }
+  .legend i { width: 22px; height: 12px; border-radius: 3px; }
+  .empty { padding: 28px 0; color: var(--mute); }
+  #accounts > .empty { border-top: 1px solid var(--line); }
 
-    .slots-strip {
-      display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
-      padding-top: 4px; border-top: 1px dashed var(--border);
-    }
-    .slots-title { font-size: 11.5px; color: var(--muted); margin-right: 4px; }
-    .slot-chip {
-      font-size: 11.5px; padding: 2px 8px; border-radius: 6px;
-      font-variant-numeric: tabular-nums; border: 1px solid var(--border);
-    }
-    .slot-sent { background: rgba(16, 185, 129, 0.16); color: #6ee7b7; border-color: rgba(16, 185, 129, 0.35); }
-    .slot-pending { background: rgba(99, 102, 241, 0.14); color: #c7d2fe; }
-    .slot-skipped { background: rgba(148, 163, 184, 0.12); color: var(--muted); }
-    .slot-failed { background: rgba(239, 68, 68, 0.18); color: #fca5a5; border-color: rgba(239, 68, 68, 0.4); }
+  .runs { overflow-x: auto; padding: 6px 24px; }
+  table { width: 100%; min-width: 640px; border-collapse: separate; border-spacing: 0; text-align: left; }
+  th, td { padding: 13px 12px 13px 0; border-bottom: 1px solid var(--line); font-weight: 400; overflow-wrap: anywhere; }
+  thead th { font-size: 13px; font-weight: 600; color: var(--mute); }
+  tbody th { font-weight: 600; }
+  tbody tr:last-child > * { border-bottom: 0; }
+  th.num, td.num { text-align: right; padding-right: 0; white-space: nowrap; }
+  td.bad { color: var(--amber); font-weight: 600; }
+  #more { align-self: flex-start; }
+  [hidden] { display: none !important; }
 
-    .panels { display: grid; grid-template-columns: 1fr 1.3fr; gap: 16px; }
-    @media (max-width: 900px) { .panels { grid-template-columns: 1fr; } }
-    .panel {
-      background: var(--bg-card); border: 1px solid var(--border);
-      border-radius: 14px; padding: 18px;
-    }
-    .panel h2 { font-size: 14.5px; font-weight: 700; margin-bottom: 12px; color: #cbd5e1; }
-    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid rgba(35, 47, 77, 0.65); }
-    th { color: var(--muted); font-weight: 600; font-size: 11.5px; text-transform: uppercase; }
-    .empty { font-size: 13px; color: var(--muted); padding: 12px 0; }
-    .err-banner {
-      background: rgba(239, 68, 68, 0.16); border: 1px solid rgba(239, 68, 68, 0.45);
-      color: #fecaca; padding: 12px 16px; border-radius: 10px; margin-bottom: 18px; display: none;
-    }
-  </style>
+  @media (max-width: 1000px) {
+    .axis { display: none; }
+    .lab { display: block; }
+    .row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 44px; row-gap: 16px; align-items: start; }
+    .who { grid-column: 1 / 3; }
+    .day { grid-column: 1 / -1; grid-row: 2; }
+    .day + div + div { grid-column: 2 / -1; }
+    .pool .day { display: none; }
+    .pool .who { grid-column: 1 / -1; }
+    .sync { grid-column: 3; grid-row: 1; }
+  }
+  @media (max-width: 560px) {
+    .panel { padding-inline: 16px; }
+    .ping span { display: none; }
+  }
+</style>
 </head>
 <body>
-  <div class="container">
-    <header>
-      <div class="brand">
-        <div class="brand-icon">W</div>
-        <div>
-          <h1>ai-wake Usage Dashboard</h1>
-          <p>Unified 5-hour window &amp; weekly quota monitor across Claude Code, Codex &amp; Antigravity</p>
-        </div>
-      </div>
-      <div class="header-actions">
-        <span class="pill" id="tz-pill">TZ: --</span>
-        <span class="pill" id="updated-pill">Synced: --</span>
-        <button class="btn btn-primary" id="refresh-btn" type="button">↻ Refresh CLI Quotas</button>
-      </div>
-    </header>
+<div class="page">
+  <header class="bar">
+    <div class="brand">
+      <svg width="26" height="26" viewBox="0 0 26 26" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M2 20h22M6 20a7 7 0 0 1 14 0M13 4v4M4 9l2.6 2.6M22 9l-2.6 2.6"/></svg>
+      <span>ai-wake</span>
+    </div>
+    <div class="group">
+      <span class="mute" id="synced"></span>
+      <button type="button" id="theme"></button>
+      <button type="button" class="main" id="refresh">Refresh quotas</button>
+    </div>
+  </header>
 
-    <div class="err-banner" id="err-banner"></div>
+  <div id="error" role="alert" hidden></div>
 
-    <section class="kpi-grid">
-      <div class="kpi">
-        <div class="kpi-label">Configured Accounts</div>
-        <div class="kpi-value" id="kpi-accounts">--</div>
-        <div class="kpi-sub" id="kpi-accounts-sub">enabled / total</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-label">Open 5h Windows</div>
-        <div class="kpi-value" id="kpi-open">--</div>
-        <div class="kpi-sub">active rolling windows right now</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-label">Weekly Quota Guard</div>
-        <div class="kpi-value" id="kpi-floor">--</div>
-        <div class="kpi-sub">paused (&lt; floor% left)</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-label">Burn Opportunities</div>
-        <div class="kpi-value" id="kpi-underuse">--</div>
-        <div class="kpi-sub">spare weekly quota before reset</div>
-      </div>
-    </section>
-
-    <nav class="tabs" id="filter-tabs">
-      <button class="tab active" data-filter="all">All Accounts</button>
-      <button class="tab" data-filter="antigravity">Antigravity</button>
-      <button class="tab" data-filter="claude">Claude Code</button>
-      <button class="tab" data-filter="codex">Codex</button>
-      <button class="tab" data-filter="alerts">Alerts &amp; Under-used</button>
-    </nav>
-
-    <section class="cards-grid" id="cards-grid"></section>
-
-    <section class="panels">
-      <div class="panel">
-        <h2>Today's Scheduled Wake Slots</h2>
-        <div id="slots-table-wrap"></div>
-      </div>
-      <div class="panel">
-        <h2>Recent Wake CLI Runs</h2>
-        <div id="runs-table-wrap"></div>
-      </div>
-    </section>
+  <div class="hero">
+    <div>
+      <h1 id="headline">Loading…</h1>
+      <p class="mute" id="today"></p>
+    </div>
+    <ul id="notices" aria-label="Notices"></ul>
   </div>
 
-  <script>
-    let latestData = null;
-    let currentFilter = "all";
+  <section aria-label="Accounts">
+    <div class="bar">
+      <h2>Accounts today</h2>
+      <div class="filters" id="filters" role="group" aria-label="Filter accounts">
+        <button type="button" data-filter="all" aria-pressed="true">All</button>
+        <button type="button" data-filter="bad" aria-pressed="false">Needs attention</button>
+        <button type="button" data-filter="claude" aria-pressed="false">Claude Code</button>
+        <button type="button" data-filter="antigravity" aria-pressed="false">Antigravity</button>
+        <button type="button" data-filter="codex" aria-pressed="false">Codex</button>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="row axis">
+        <span>Account</span><div id="axis" aria-hidden="true"></div>
+        <span>5-hour quota left</span><span>Weekly quota left</span><span></span>
+      </div>
+      <div id="accounts"></div>
+      <div class="legend">
+        <span><i style="background: var(--blue)"></i>Open now</span>
+        <span><i style="background: var(--past)"></i>Finished</span>
+        <span><i style="border: 2px dashed var(--blue)"></i>Planned</span>
+        <span><i style="background: var(--work); box-shadow: inset 0 0 0 1px var(--line)"></i>Work hours</span>
+        <span><i style="width: 2px; height: 14px; background: var(--ink)"></i>Now, or the weekly guard</span>
+      </div>
+    </div>
+  </section>
 
-    function esc(val) {
-      if (val === null || val === undefined) return "";
-      return String(val)
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#39;");
+  <section>
+    <h2>Recent pings</h2>
+    <div class="panel runs" id="runs"></div>
+    <button type="button" id="more" hidden></button>
+  </section>
+</div>
+
+<script>
+  const TOOLS = { claude: "Claude Code", antigravity: "Antigravity", codex: "Codex" };
+  const RUNS_SHOWN = 8;
+  const $ = (id) => document.getElementById(id);
+  let data = null, filter = "all", allRuns = false, busy = null;
+
+  const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  const pct = (v) => `${Math.round(v * 10) / 10}%`;
+
+  function duration(secs) {
+    const d = Math.floor(secs / 86400), h = Math.floor(secs % 86400 / 3600), m = Math.floor(secs % 3600 / 60);
+    return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`;
+  }
+
+  // Plain dates (YYYY-MM-DD) are already in the configured timezone, so format them as UTC
+  const dayName = (iso, opts) => new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-GB", { timeZone: "UTC", ...opts });
+
+  function position(min) {
+    const { start, end } = data.axis;
+    return (min - start) / (end - start) * 100;
+  }
+
+  function headline() {
+    const on = data.cards.filter((c) => c.enabled);
+    const open = on.filter((c) => c.pools.some((p) => p.is_primary && p.five_hour_open)).length;
+    const n = data.next_ping;
+    const ping = data.scheduler_stalled ? "Automatic pings are off."
+      : !n ? "No pings planned."
+      : `Next ping ${["", "tomorrow "][n.days_ahead] ?? `${dayName(n.date, { weekday: "long" })} `}at ${n.local}.`;
+    return `${open} of ${on.length} windows open. ${ping}`;
+  }
+
+  function syncedText() {
+    const times = data.cards.filter((c) => c.enabled).flatMap((c) => c.pools).map((p) => p.updated_at).filter(Boolean).sort();
+    if (!times.length) return `Quotas not read yet, ${data.timezone}`;
+    const at = new Date(times[0]);
+    const fmt = (d, o) => d.toLocaleString("en-GB", { timeZone: data.timezone, ...o });
+    const day = { day: "numeric", month: "short" };
+    const sameDay = fmt(at, day) === fmt(new Date(data.generated_at), day);
+    return `Quotas read ${sameDay ? "" : `${fmt(at, day)} `}${fmt(at, { hour: "2-digit", minute: "2-digit" })}, ${data.timezone}`;
+  }
+
+  function dayView(card) {
+    const span = (s, cls) => `<div class="${cls}" style="left:${position(s.start)}%;width:calc(${position(s.end) - position(s.start)}% - 3px)"></div>`;
+    // Labels too close to share a line drop to the next one
+    const laneEnds = [];
+    const pings = card.slots_today.map((s) => {
+      const left = position(s.minute), flip = left > 82, from = flip ? left - 19 : left;
+      let lane = laneEnds.findIndex((end) => end <= from);
+      if (lane < 0) lane = laneEnds.length;
+      laneEnds[lane] = from + 19;
+      return `<span class="ping ${esc(s.tone)}${flip ? " flip" : ""}" title="${esc(s.reason)}" style="left:${left}%;top:${47 + lane * 18}px">${esc(s.planned_local)}<span> ${esc(s.label)}</span></span>`;
+    }).join("");
+    const summary = card.slots_today.map((s) => `${s.planned_local} ${s.label}`).join(", ") || "none";
+    return `<div class="day" role="img" aria-label="Pings today: ${esc(summary)}" style="height:${72 + Math.max(0, laneEnds.length - 1) * 18}px">
+      ${card.timeline.work.map((s) => span(s, "hours")).join("")}
+      ${card.timeline.windows.map((s) => span(s, `win ${esc(s.kind)}`)).join("")}
+      ${pings}<div class="now" style="left:${position(data.now_minute)}%"></div>
+    </div>`;
+  }
+
+  function quotas(p, card) {
+    let five = "No data", fiveNote = "Refresh to read it", fiveWidth = 0;
+    if (p.has_data && p.five_hour_open) {
+      five = pct(p.five_hour_remaining_percent);
+      fiveWidth = p.five_hour_remaining_percent;
+      fiveNote = `Resets ${p.five_hour_resets_local}, in ${duration(p.five_hour_seconds_left)}${p.source === "estimated" ? " (estimated)" : ""}`;
+    } else if (p.has_data) {
+      five = "Closed";
+      fiveNote = "Opens on next use";
     }
+    const week = p.weekly_remaining_percent, known = week !== null;
+    const low = known && week < card.weekly_floor_percent ? "low" : "";
+    const weekNote = !known ? "Refresh to read it" : p.weekly_resets_local ? `Resets ${p.weekly_resets_local}` : "No reset time yet";
+    return `<div>
+        <span class="lab">5-hour quota left</span><div class="big">${esc(five)}</div>
+        <div class="meter"><i style="width:${fiveWidth}%"></i></div><div class="note">${esc(fiveNote)}</div>
+      </div>
+      <div>
+        <span class="lab">Weekly quota left</span><div class="big ${low}">${known ? pct(week) : "No data"}</div>
+        <div class="meter"><i class="${low}" style="width:${known ? week : 0}%"></i><b style="left:${card.weekly_floor_percent}%" title="Pings pause below ${card.weekly_floor_percent}%"></b></div><div class="note">${esc(weekNote)}</div>
+      </div>`;
+  }
 
-    function fmtCountdown(secs, localStr) {
-      if (secs === null || secs === undefined || secs <= 0) return "Closed · ready";
-      const d = Math.floor(secs / 86400);
-      const h = Math.floor((secs % 86400) / 3600);
-      const m = Math.floor((secs % 3600) / 60);
-      const dur = d > 0 ? `${d}d ${h}h` : `${h}h ${String(m).padStart(2, "0")}m`;
-      return localStr ? `Resets in ${dur} (${localStr})` : `Resets in ${dur}`;
+  function accountView(card) {
+    const id = esc(card.account_id), primary = card.pools.find((p) => p.is_primary) ?? card.pools[0];
+    const tool = [TOOLS[card.tool] ?? card.tool];
+    if (card.configured_pool !== "default") tool.push(card.configured_pool);
+    if (card.mode === "monitor_only") tool.push("monitor only");
+    const waiting = busy === "all" || busy === card.account_id;
+    const others = card.pools.filter((p) => p !== primary).map((p) => `<div class="row account pool">
+        <div class="who"><h3>${esc(p.model_pool)}</h3><div class="mute">Other pool of ${id}</div></div>
+        <div class="day note">Not pinged automatically</div>${quotas(p, card)}
+      </div>`).join("");
+    return `<article class="row account">
+        <div class="who"><h3>${id}</h3><div class="mute">${esc(tool.join(", "))}</div>
+          <div class="status ${esc(card.status.tone)}">${waiting ? "Refreshing…" : esc(card.status.label)}</div></div>
+        ${dayView(card)}${quotas(primary, card)}
+        <button type="button" class="sync" data-sync="${id}" aria-label="Refresh ${id}" title="Refresh ${id}" ${busy ? "disabled" : ""}>
+          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 9a6 6 0 1 1-1.8-4.3M15 2v3.5h-3.5"/></svg>
+        </button>
+      </article>${others}`;
+  }
+
+  function runsView() {
+    const runs = data.recent_runs;
+    $("more").hidden = runs.length <= RUNS_SHOWN;
+    $("more").textContent = allRuns ? "Show fewer" : `Show all ${runs.length}`;
+    if (!runs.length) return `<p class="empty">No pings recorded yet.</p>`;
+    const rows = (allRuns ? runs : runs.slice(0, RUNS_SHOWN)).map((r) => {
+      const [date, time] = r.started_local.split(" ");
+      const when = date === data.local_date ? time : `${dayName(date, { day: "numeric", month: "short" })}, ${time}`;
+      const ok = r.exit_code === 0 && !r.error_summary;
+      return `<tr><td>${esc(when)}</td><th scope="row">${esc(r.account_id)}</th>
+        <td class="${ok ? "" : "bad"}" title="${esc(r.error_summary)}">${ok ? "Sent" : `Failed: ${esc(r.error_short || `exit code ${r.exit_code}`)}`}</td>
+        <td class="num">${(r.duration_ms / 1000).toFixed(1)} s</td><td class="num">${Number(r.tokens_used).toLocaleString("en-GB")}</td></tr>`;
+    }).join("");
+    return `<table><thead><tr><th scope="col" style="width:18%">Time</th><th scope="col" style="width:24%">Account</th>
+      <th scope="col" style="width:34%">Result</th><th scope="col" class="num" style="width:12%">Duration</th>
+      <th scope="col" class="num" style="width:12%">Tokens</th></tr></thead><tbody>${rows}</tbody></table>`;
+  }
+
+  function render() {
+    $("refresh").disabled = Boolean(busy);
+    $("refresh").textContent = busy === "all" ? "Refreshing…" : "Refresh quotas";
+    if (!data) return;
+    const focused = document.activeElement?.dataset?.sync;
+    $("synced").textContent = syncedText();
+    $("headline").textContent = headline();
+    $("today").textContent = `${dayName(data.local_date, { weekday: "long", day: "numeric", month: "long" })}, ${data.local_time}`;
+    $("notices").innerHTML = data.notices.map((n) => `<li class="notice ${esc(n.tone)}"><strong>${esc(n.title)}</strong> ${esc(n.text)}</li>`).join("")
+      || `<li class="notice">Nothing needs your attention.</li>`;
+
+    const hours = [];
+    for (let m = Math.ceil(data.axis.start / 180) * 180; m <= data.axis.end; m += 180) hours.push(m);
+    $("axis").innerHTML = hours.map((m) => `<span style="left:${position(m)}%">${String(m / 60).padStart(2, "0")}:00</span>`).join("");
+    const cards = data.cards.filter((c) => filter === "all" || (filter === "bad" ? c.status.tone === "bad" : c.tool === filter));
+    $("accounts").innerHTML = cards.map(accountView).join("")
+      || `<p class="empty">${filter === "bad" ? "No account needs attention." : "No accounts here yet. Add one in accounts.yaml."}</p>`;
+    $("runs").innerHTML = runsView();
+    if (focused) document.querySelector(`[data-sync="${CSS.escape(focused)}"]`)?.focus();
+  }
+
+  async function request(url, options) {
+    const res = await fetch(url, options);
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
+    return body;
+  }
+
+  function showError(text) {
+    $("error").hidden = !text;
+    $("error").textContent = text;
+    if (text && !data) $("headline").textContent = "Dashboard unavailable";
+  }
+
+  async function load() {
+    if (busy) return;
+    try {
+      const body = await request("/api/dashboard");
+      if (busy) return; // a refresh started meanwhile and will bring newer data
+      data = body;
+      showError("");
+    } catch (err) {
+      showError(`Could not load the dashboard: ${err.message}`);
     }
+    render();
+  }
 
-    function barClass(usedPct) {
-      if (usedPct === null || usedPct === undefined) return "fill-ok";
-      if (usedPct >= 85) return "fill-danger";
-      if (usedPct >= 60) return "fill-warn";
-      return "fill-ok";
+  async function refresh(accountId) {
+    if (busy) return;
+    busy = accountId ?? "all";
+    render();
+    try {
+      data = await request(accountId ? `/api/refresh?account_id=${encodeURIComponent(accountId)}` : "/api/refresh", { method: "POST" });
+      showError("");
+    } catch (err) {
+      showError(`Could not refresh quotas: ${err.message}`);
     }
+    busy = null;
+    render();
+  }
 
-    function showError(msg) {
-      const el = document.getElementById("err-banner");
-      if (!msg) { el.style.display = "none"; el.textContent = ""; return; }
-      el.textContent = msg;
-      el.style.display = "block";
-    }
+  function themeLabel() {
+    $("theme").textContent = document.documentElement.dataset.theme === "dark" ? "Light mode" : "Dark mode";
+  }
 
-    function renderPool(pool, floorPct) {
-      const fhUsed = pool.five_hour_used_percent;
-      const wkUsed = pool.weekly_used_percent;
-      const fhLabel = fhUsed !== null ? `${fhUsed.toFixed(1)}% used (${(100 - fhUsed).toFixed(1)}% left)` : "No snapshot yet";
-      const wkLabel = wkUsed !== null ? `${wkUsed.toFixed(1)}% used (${(100 - wkUsed).toFixed(1)}% left)` : "No snapshot yet";
-      const fhReset = pool.five_hour_open
-        ? fmtCountdown(pool.five_hour_seconds_left, pool.five_hour_resets_local)
-        : (pool.has_data ? "Closed · ready" : "--");
-      const wkReset = wkUsed !== null
-        ? (pool.weekly_seconds_left ? fmtCountdown(pool.weekly_seconds_left, pool.weekly_resets_local) : "No active reset timer")
-        : "--";
+  $("theme").addEventListener("click", () => {
+    const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem("ai-wake-theme", next); } catch { /* storage blocked */ }
+    themeLabel();
+  });
+  $("refresh").addEventListener("click", () => refresh(null));
+  $("more").addEventListener("click", () => { allRuns = !allRuns; render(); });
+  $("accounts").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-sync]");
+    if (btn) refresh(btn.dataset.sync);
+  });
+  $("filters").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-filter]");
+    if (!btn) return;
+    filter = btn.dataset.filter;
+    for (const b of $("filters").children) b.setAttribute("aria-pressed", String(b === btn));
+    render();
+  });
 
-      const floorUsedMarker = Math.max(0, Math.min(100, 100 - (floorPct || 15)));
-      let callouts = "";
-      if (pool.weekly_floor_active) {
-        callouts += `<div class="callout callout-floor">⚠️ <strong>Quota Guard:</strong> Weekly remaining is below ${esc(floorPct)}% — automatic wake-ups paused.</div>`;
-      }
-      if (pool.underuse) {
-        const u = pool.underuse;
-        callouts += `<div class="callout callout-underuse">💡 <strong>Spare Weekly Quota (${esc(u.tier)}):</strong> ${esc(u.remaining_percent)}% left with ${esc(u.hours_until_reset)}h until reset (~${esc(u.scheduled_work_hours_left)}h scheduled work left). Good time to run heavy tasks!</div>`;
-      }
-
-      return `
-        <div class="pool-box">
-          <div class="pool-header">
-            <span>Pool: <span class="pool-name">${esc(pool.model_pool)}</span>${pool.is_primary ? " · primary" : ""}</span>
-            <span class="src-tag">${pool.source ? esc(pool.source).toUpperCase() : "UNSYNCED"}</span>
-          </div>
-          <div class="meter">
-            <div class="meter-row">
-              <span class="meter-label">5-Hour Window</span>
-              <span class="meter-meta">${esc(fhLabel)} · ${esc(fhReset)}</span>
-            </div>
-            <div class="bar-track">
-              <div class="bar-fill ${barClass(fhUsed)}" style="width: ${fhUsed !== null ? Math.min(100, fhUsed) : 0}%"></div>
-            </div>
-          </div>
-          <div class="meter">
-            <div class="meter-row">
-              <span class="meter-label">Weekly Limit</span>
-              <span class="meter-meta">${esc(wkLabel)} · ${esc(wkReset)}</span>
-            </div>
-            <div class="bar-track" title="Guard line at ${floorUsedMarker}% used (${floorPct}% remaining)">
-              <div class="bar-fill ${barClass(wkUsed)}" style="width: ${wkUsed !== null ? Math.min(100, wkUsed) : 0}%"></div>
-              <div class="floor-line" style="left: ${floorUsedMarker}%"></div>
-            </div>
-          </div>
-          ${callouts}
-        </div>
-      `;
-    }
-
-    function renderCards(data) {
-      const grid = document.getElementById("cards-grid");
-      const cards = data.cards.filter(c => {
-        if (currentFilter === "all") return true;
-        if (currentFilter === "alerts") {
-          return c.pools.some(p => p.weekly_floor_active || p.underuse !== null);
-        }
-        return c.tool === currentFilter;
-      });
-
-      if (!cards.length) {
-        grid.innerHTML = `<div class="empty">No accounts match this filter.</div>`;
-        return;
-      }
-
-      grid.innerHTML = cards.map(c => {
-        const modeClass = !c.enabled ? "mode-disabled" : `mode-${c.mode}`;
-        const modeText = !c.enabled ? "disabled" : c.mode.replace("_", " ");
-        const gainHtml = (c.enabled && c.mode === "wake" && c.planned_gain_hours > 0)
-          ? `<span class="gain-tag">+${esc(c.planned_gain_hours)}h/day</span>`
-          : "";
-
-        const slots = c.slots_today.length
-          ? c.slots_today.map(s => {
-              const icon = s.status === "sent" ? "✓" : (s.status === "pending" ? "⏳" : (s.status === "failed" ? "✕" : "–"));
-              const tip = s.reason ? ` (${s.reason})` : "";
-              return `<span class="slot-chip slot-${esc(s.status)}" title="${esc(s.status)}${esc(tip)}">${esc(s.planned_local)} ${icon}</span>`;
-            }).join("")
-          : (c.mode === "monitor_only"
-              ? `<span class="slots-title">Monitor only (no wake pings)</span>`
-              : `<span class="slots-title">No wake slots scheduled today</span>`);
-
-        return `
-          <article class="card ${!c.enabled ? "disabled" : ""}">
-            <div class="card-top">
-              <div>
-                <div class="acc-title">
-                  <span>${esc(c.account_id)}</span>
-                  ${gainHtml}
-                </div>
-                <div style="font-size:12px;color:var(--muted);margin-top:3px;">
-                  Work: ${esc(c.work_intervals.join(", "))} · Burn: ${esc(c.burn_hours)}h
-                </div>
-              </div>
-              <div class="badges">
-                <span class="badge tool-${esc(c.tool)}">${esc(c.tool)}</span>
-                <span class="badge ${esc(modeClass)}">${esc(modeText)}</span>
-                <button class="btn" style="padding:3px 8px;font-size:11.5px;" onclick="refreshSingle('${esc(c.account_id)}')" title="Refresh quota for ${esc(c.account_id)}">↻</button>
-              </div>
-            </div>
-            ${c.pools.map(p => renderPool(p, c.weekly_floor_percent)).join("")}
-            <div class="slots-strip">
-              <span class="slots-title">Today:</span>
-              ${slots}
-            </div>
-          </article>
-        `;
-      }).join("");
-    }
-
-    function renderTables(data) {
-      const slotsWrap = document.getElementById("slots-table-wrap");
-      if (!data.slots_today.length) {
-        slotsWrap.innerHTML = `<div class="empty">No wake slots scheduled for ${esc(data.local_date)}.</div>`;
-      } else {
-        slotsWrap.innerHTML = `
-          <table>
-            <thead><tr><th>Time</th><th>Account</th><th>Status</th><th>Reason</th></tr></thead>
-            <tbody>
-              ${data.slots_today.map(s => `
-                <tr>
-                  <td>${esc(s.planned_local)}</td>
-                  <td><strong>${esc(s.account_id)}</strong></td>
-                  <td><span class="slot-chip slot-${esc(s.status)}">${esc(s.status)}</span></td>
-                  <td style="color:var(--muted)">${esc(s.reason || "—")}</td>
-                </tr>
-              `).join("")}
-            </tbody>
-          </table>`;
-      }
-
-      const runsWrap = document.getElementById("runs-table-wrap");
-      if (!data.recent_runs.length) {
-        runsWrap.innerHTML = `<div class="empty">No wake ping runs recorded yet.</div>`;
-      } else {
-        runsWrap.innerHTML = `
-          <table>
-            <thead><tr><th>Time</th><th>Account</th><th>Exit</th><th>Duration</th><th>Tokens</th><th>Note</th></tr></thead>
-            <tbody>
-              ${data.recent_runs.map(r => `
-                <tr>
-                  <td>${esc(r.started_local)}</td>
-                  <td><strong>${esc(r.account_id)}</strong></td>
-                  <td style="color:${r.exit_code === 0 ? 'var(--ok)' : 'var(--danger)'}">${esc(r.exit_code)}</td>
-                  <td>${esc(r.duration_ms)}ms</td>
-                  <td>${esc(r.tokens_used)}</td>
-                  <td style="color:var(--muted)">${esc(r.error_summary || "OK")}</td>
-                </tr>
-              `).join("")}
-            </tbody>
-          </table>`;
-      }
-    }
-
-    function renderAll(data) {
-      latestData = data;
-      document.getElementById("tz-pill").textContent = `TZ: ${data.timezone}`;
-      document.getElementById("updated-pill").textContent = `Synced: ${new Date(data.generated_at).toLocaleTimeString()}`;
-      document.getElementById("kpi-accounts").textContent = `${data.summary.enabled_accounts} / ${data.summary.total_accounts}`;
-      document.getElementById("kpi-open").textContent = data.summary.open_5h_windows;
-      document.getElementById("kpi-floor").textContent = data.summary.weekly_floor_alerts;
-      document.getElementById("kpi-underuse").textContent = data.summary.weekly_underuse_candidates;
-      renderCards(data);
-      renderTables(data);
-    }
-
-    async function loadDashboard() {
-      try {
-        const res = await fetch("/api/dashboard");
-        if (!res.ok) {
-          const body = await res.json().catch(() => ({}));
-          throw new Error(body.detail || `HTTP ${res.status}`);
-        }
-        showError("");
-        renderAll(await res.json());
-      } catch (err) {
-        showError(`Dashboard load error: ${err.message}`);
-      }
-    }
-
-    async function refreshQuotas(accountId) {
-      const btn = document.getElementById("refresh-btn");
-      btn.disabled = true;
-      const orig = btn.textContent;
-      btn.textContent = "↻ Refreshing...";
-      try {
-        const url = accountId ? `/api/refresh?account_id=${encodeURIComponent(accountId)}` : "/api/refresh";
-        const res = await fetch(url, { method: "POST" });
-        if (!res.ok) {
-          const body = await res.json().catch(() => ({}));
-          throw new Error(body.detail || `HTTP ${res.status}`);
-        }
-        showError("");
-        renderAll(await res.json());
-      } catch (err) {
-        showError(`CLI refresh failed: ${err.message}`);
-      } finally {
-        btn.disabled = false;
-        btn.textContent = orig;
-      }
-    }
-
-    window.refreshSingle = (id) => refreshQuotas(id);
-    document.getElementById("refresh-btn").addEventListener("click", () => refreshQuotas(null));
-    document.getElementById("filter-tabs").addEventListener("click", (e) => {
-      const btn = e.target.closest(".tab");
-      if (!btn) return;
-      document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
-      btn.classList.add("active");
-      currentFilter = btn.dataset.filter;
-      if (latestData) renderCards(latestData);
-    });
-
-    loadDashboard();
-    setInterval(loadDashboard, 30000);
-  </script>
+  themeLabel();
+  load();
+  setInterval(load, 30000);
+</script>
 </body>
 </html>

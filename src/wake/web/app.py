@@ -17,6 +17,17 @@ from wake.db import SlotRecord, StateDB, WindowRecord
 from wake.engine import WakeEngine
 from wake.notifier import build_notifier
 from wake.scheduler import compute_remaining_work_hours, plan_account_day
+from wake.web.timeline import (
+    account_status,
+    build_windows,
+    day_axis,
+    describe_slots,
+    failure_notice,
+    find_next_ping,
+    is_stalled,
+    minute_of_day,
+    short_error,
+)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -92,12 +103,20 @@ def build_dashboard_payload(
 
     cards: list[dict[str, Any]] = []
     all_slots_today: list[dict[str, Any]] = []
+    slots_by_account: dict[str, list[SlotRecord]] = {}
+    paused_ids: set[str] = set()
+    now_minute = minute_of_day(utc_now, local_now, app_cfg.timezone)
+    axis_minutes: list[int] = [now_minute]
+    urgent: list[dict[str, str]] = []
+    tips: list[dict[str, str]] = []
 
     for acc in app_cfg.accounts:
         plan = plan_account_day(acc, local_now.date())
         slots = db.get_slots_for_date(acc.id, today_str)
-        slot_items = [_serialize_slot(s, app_cfg) for s in slots]
-        all_slots_today.extend(slot_items)
+        if not acc.enabled or acc.mode != "wake":
+            # Left over from before the account was switched off: these will never be sent
+            slots = [s for s in slots if s.status != "pending"]
+        slots_by_account[acc.id] = slots
 
         acc_wins = [w for w in wins_by_acc.get(acc.id, []) if acc.tracks_pool(w.model_pool)]
         # Sort configured primary pool first
@@ -192,9 +211,60 @@ def build_dashboard_payload(
                     }
                 )
 
+        primary = next((w for w in acc_wins if w.model_pool == acc.model_pool), None)
+        primary_payload = next((p for p in pools_payload if p["is_primary"]), None)
+        paused = bool(acc.enabled and primary_payload and primary_payload["weekly_floor_active"])
+        if paused and primary_payload is not None:
+            paused_ids.add(acc.id)
+            urgent.append(
+                {
+                    "tone": "bad",
+                    "title": f"{acc.id}: pings paused.",
+                    "text": (
+                        f"{primary_payload['weekly_remaining_percent']:g}% weekly left, "
+                        f"below the {acc.weekly_floor_percent:g}% guard."
+                    ),
+                }
+            )
+        if acc.enabled:
+            failure = failure_notice(acc, slots, app_cfg.timezone)
+            if failure is not None:
+                urgent.append(failure)
+            tips.extend(_underuse_notice(acc, p) for p in pools_payload if p["underuse"])
+
+        slot_items = [
+            {
+                **_serialize_slot(s, app_cfg),
+                "minute": minute_of_day(s.planned_at, local_now, app_cfg.timezone),
+                "label": label,
+                "tone": tone,
+            }
+            for s, (label, tone) in zip(
+                slots, describe_slots(slots, utc_now, paused=paused), strict=True
+            )
+        ]
+        all_slots_today.extend(slot_items)
+        windows = build_windows(slots, primary, utc_now, app_cfg.timezone, paused=paused)
+        work = (
+            [{"start": iv.start_min, "end": iv.end_min} for iv in acc.work]
+            if local_now.weekday() in acc.days
+            else []
+        )
+        axis_minutes += [s["minute"] for s in slot_items]
+        axis_minutes += [m for span in (*windows, *work) for m in (span["start"], span["end"])]
+        status_label, status_tone = account_status(
+            acc,
+            slots,
+            utc_now,
+            is_open=bool(primary_payload and primary_payload["five_hour_open"]),
+            paused=paused,
+        )
+
         cards.append(
             {
                 "account_id": acc.id,
+                "status": {"label": status_label, "tone": status_tone},
+                "timeline": {"work": work, "windows": windows},
                 "tool": acc.tool,
                 "enabled": acc.enabled,
                 "mode": acc.mode,
@@ -223,13 +293,35 @@ def build_dashboard_payload(
             "exit_code": r.exit_code,
             "tokens_used": r.tokens_used,
             "error_summary": r.error_summary,
+            "error_short": short_error(r.error_summary) if r.error_summary else None,
         }
         for r in db.list_recent_runs(limit=25)
     ]
 
+    stalled = [s for slots in slots_by_account.values() for s in slots if is_stalled(s, utc_now)]
+    if stalled:
+        missed = max(s.planned_at for s in stalled).astimezone(app_cfg.timezone).strftime("%H:%M")
+        urgent.insert(
+            0,
+            {
+                "tone": "bad",
+                "title": "Automatic pings are not running.",
+                "text": (
+                    f"The {missed} ping was not sent. wake tick must run every minute; "
+                    "on Linux, turn it on with: wake install-systemd --enable"
+                ),
+            },
+        )
+
     return {
         "version": __version__,
         "generated_at": utc_now.isoformat(),
+        "local_time": local_now.strftime("%H:%M"),
+        "now_minute": now_minute,
+        "axis": day_axis(axis_minutes),
+        "next_ping": find_next_ping(app_cfg, slots_by_account, paused_ids, utc_now),
+        "scheduler_stalled": bool(stalled),
+        "notices": urgent + tips,
         "local_date": today_str,
         "timezone": app_cfg.timezone_name,
         "summary": {
@@ -242,6 +334,21 @@ def build_dashboard_payload(
         "cards": cards,
         "slots_today": all_slots_today,
         "recent_runs": runs,
+    }
+
+
+def _underuse_notice(account: AccountConfig, pool: dict[str, Any]) -> dict[str, str]:
+    name = account.id if pool["is_primary"] else f"{account.id} ({pool['model_pool']})"
+    info = pool["underuse"]
+    days, hours = divmod(int(info["hours_until_reset"]), 24)
+    left = f"{days}d {hours}h" if days else f"{hours}h"
+    return {
+        "tone": "info",
+        "title": f"{name}: {info['remaining_percent']:g}% weekly left to use.",
+        "text": (
+            f"Resets in {left}, with about {info['scheduled_work_hours_left']:.0f}h "
+            "of work hours before then."
+        ),
     }
 
 
