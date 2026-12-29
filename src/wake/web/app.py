@@ -20,7 +20,6 @@ from wake.scheduler import compute_remaining_work_hours, plan_account_day
 from wake.web.timeline import (
     account_status,
     build_windows,
-    day_axis,
     describe_slots,
     failure_notice,
     find_next_ping,
@@ -106,7 +105,6 @@ def build_dashboard_payload(
     slots_by_account: dict[str, list[SlotRecord]] = {}
     paused_ids: set[str] = set()
     now_minute = minute_of_day(utc_now, local_now, app_cfg.timezone)
-    axis_minutes: list[int] = [now_minute]
     urgent: list[dict[str, str]] = []
     tips: list[dict[str, str]] = []
 
@@ -256,8 +254,6 @@ def build_dashboard_payload(
             if local_now.weekday() in acc.days
             else []
         )
-        axis_minutes += [s["minute"] for s in slot_items]
-        axis_minutes += [m for span in (*windows, *work) for m in (span["start"], span["end"])]
         status_label, status_tone = account_status(
             acc,
             slots,
@@ -324,7 +320,6 @@ def build_dashboard_payload(
         "generated_at": utc_now.isoformat(),
         "local_time": local_now.strftime("%H:%M"),
         "now_minute": now_minute,
-        "axis": day_axis(axis_minutes),
         "next_ping": find_next_ping(app_cfg, slots_by_account, paused_ids, utc_now),
         "scheduler_stalled": bool(stalled),
         "notices": urgent + tips,

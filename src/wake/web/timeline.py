@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -137,17 +137,6 @@ def build_windows(
         for start, end, kind in spans
     ]
     return [w for w in out if w["end"] > w["start"]]
-
-
-def day_axis(minutes: Iterable[int]) -> dict[str, int]:
-    """Whole-hour range (in minutes) that covers every given minute, at least 12 hours long."""
-    values = list(minutes)
-    start = min(values) // 60 * 60
-    end = min(DAY_MINUTES, -(-max(values) // 60) * 60)
-    if end - start < 12 * 60:
-        end = min(DAY_MINUTES, start + 12 * 60)
-        start = max(0, end - 12 * 60)
-    return {"start": start, "end": end}
 
 
 def account_status(

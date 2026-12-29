@@ -82,7 +82,6 @@ def test_normal_day(tmp_path: Path, db: StateDB) -> None:
         {"start": 991, "end": 1291, "kind": "planned"},
     ]
     assert payload["next_ping"] == {"local": "16:30", "date": DAY, "days_ahead": 0}
-    assert payload["axis"] == {"start": 6 * 60, "end": 22 * 60}
     assert payload["now_minute"] == 14 * 60 + 20
     assert payload["notices"] == []
     assert payload["scheduler_stalled"] is False
@@ -169,7 +168,6 @@ def test_weekend_skips_to_monday_and_window_from_yesterday_is_clipped(tmp_path: 
     payload = build_dashboard_payload(make_cfg(tmp_path), db, now=saturday)
     timeline = payload["cards"][0]["timeline"]
     assert timeline == {"work": [], "windows": [{"start": 0, "end": 180, "kind": "open"}]}
-    assert payload["axis"] == {"start": 0, "end": 12 * 60}
     assert payload["next_ping"] == {"local": "06:30", "date": "2027-01-04", "days_ahead": 2}
 
 
