@@ -98,13 +98,27 @@ def install_claude_hooks(
 
 def resolve_wake_binary() -> Path:
     """Resolve the absolute path to the installed `wake` CLI entrypoint."""
-    sibling = Path(sys.executable).resolve().parent / "wake"
+    # Do not resolve symlinks: a venv's python links to /usr/bin, and `wake` is not installed there
+    sibling = Path(sys.executable).absolute().parent / "wake"
     if sibling.is_file() and os.access(sibling, os.X_OK):
         return sibling
     found = shutil.which("wake")
     if found:
         return Path(found).resolve()
     raise RuntimeError("Could not locate 'wake' executable; ensure package is installed (`pip install -e .`).")
+
+
+def _service_path() -> str:
+    """PATH for the units: the installing shell's, so they find the vendor CLIs.
+
+    A user service started at boot, before any login, does not get `~/.local/bin` and similar.
+    """
+    dirs = [d for d in os.environ.get("PATH", "").split(os.pathsep) if os.path.isabs(d)]
+    return os.pathsep.join(dict.fromkeys(dirs)) or os.defpath
+
+
+def _quote_unit_value(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
 
 
 def install_systemd_units(
@@ -125,6 +139,7 @@ def install_systemd_units(
 
     binary = Path(wake_bin).expanduser() if wake_bin else resolve_wake_binary()
     env_file = settings.config_path.parent / ".env"
+    service_path = _quote_unit_value(_service_path())
 
     tick_service = f"""[Unit]
 Description=ai-wake minute tick (multi-account AI agent quota scheduler)
@@ -134,6 +149,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 Environment="AI_WAKE_STATE_DIR={settings.state_dir}"
+Environment="PATH={service_path}"
 EnvironmentFile=-{env_file}
 ExecStart="{binary}" -c "{settings.config_path}" tick
 """
@@ -165,6 +181,7 @@ After=network.target
 [Service]
 Type=simple
 Environment="AI_WAKE_STATE_DIR={settings.state_dir}"
+Environment="PATH={service_path}"
 EnvironmentFile=-{env_file}
 ExecStart="{binary}" -c "{settings.config_path}" serve
 Restart=on-failure

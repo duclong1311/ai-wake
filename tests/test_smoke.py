@@ -15,7 +15,7 @@ def test_version_and_cli_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("AI_WAKE_STATE_DIR", str(tmp_path / "state"))
     example_cfg = str(Path(__file__).resolve().parents[1] / "accounts.example.yaml")
 
-    assert __version__ == "0.2.0"
+    assert __version__ == "0.2.1"
     assert main(["plan", "-c", example_cfg, "--date", "2026-12-28"]) == 0
     assert main(["-c", example_cfg, "status"]) == 0
     assert main(["tick", "-c", example_cfg]) == 0
