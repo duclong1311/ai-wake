@@ -10,7 +10,7 @@ import pytest
 
 from wake.cli import main
 from wake.config import RuntimeSettings, load_config
-from wake.installer import install_claude_hooks, install_systemd_units
+from wake.installer import install_claude_hooks, install_systemd_units, resolve_wake_binary
 
 
 def test_install_claude_hooks_preserves_existing_settings(tmp_path: Path) -> None:
@@ -65,6 +65,33 @@ accounts:
     assert res3[0].status == "already_present"
     res4 = install_claude_hooks(app_cfg, runtime, force=True)
     assert res4[0].status == "updated"
+
+
+def test_wake_is_found_in_a_venv_that_is_not_activated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    system_python = tmp_path / "usr" / "python3"
+    venv_bin = tmp_path / "venv" / "bin"
+    for directory in (system_python.parent, venv_bin):
+        directory.mkdir(parents=True)
+    system_python.touch()
+    (venv_bin / "python").symlink_to(system_python)
+    (venv_bin / "wake").touch(mode=0o755)
+
+    monkeypatch.setattr("sys.executable", str(venv_bin / "python"))
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    assert resolve_wake_binary() == venv_bin / "wake"
+
+
+def test_units_carry_the_installing_shell_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", "/home/u/.local/bin:/usr/bin:/home/u/.local/bin:.:/opt/100%")
+    runtime = RuntimeSettings(config_path=tmp_path / "accounts.yaml", state_dir=tmp_path / "state")
+    install_systemd_units(runtime, systemd_user_dir=tmp_path / "units", wake_bin="/x/wake")
+    for unit in ("ai-wake.service", "ai-wake-web.service"):
+        text = (tmp_path / "units" / unit).read_text(encoding="utf-8")
+        assert 'Environment="PATH=/home/u/.local/bin:/usr/bin:/opt/100%%"\n' in text
 
 
 def test_install_systemd_units_generates_timer_and_services(tmp_path: Path) -> None:
