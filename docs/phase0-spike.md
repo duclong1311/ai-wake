@@ -30,10 +30,12 @@ Verified on Ubuntu Linux (`Python 3.14.4`, `sqlite3`, `systemd`) against install
 ### Verified Wake Command (`agy`)
 ```bash
 HOME="$PROFILE_DIR" DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent \
-  agy --no-server --disable-slash-commands \
+  agy --no-server --disable-slash-commands --agent wake-ping \
   --model "$MODEL_SLUG" --effort low \
   -p "Reply only: OK" --output-format json --print-timeout 2m
 ```
+
+`wake-ping` is a custom agent that `ai-wake` writes to `$PROFILE_DIR/.gemini/config/agents/`. It sets `excludeDefaultComponents: true`, which cut a ping from 11,622 to 406 tokens. A ping with this agent also opened an unopened 5h window (tested on the `3p` pool: `reset_time` became fixed at ping time + 5h).
 
 ---
 

@@ -11,9 +11,11 @@ import pytest
 
 from wake.adapters.antigravity import (
     KEYRING_BLOCKED_DBUS_ADDRESS,
+    PING_AGENT_MARKDOWN,
     AntigravityAdapter,
     parse_agy_usage_json,
 )
+from wake.adapters.base import PingResult
 from wake.adapters.claude import ClaudeAdapter
 from wake.adapters.codex import CodexAdapter, parse_codex_app_server_output
 from wake.adapters.runner import CmdOutput, classify_failure, parse_timestamp
@@ -130,6 +132,83 @@ def test_antigravity_invocation_isolation_and_ping(
     os_cmd = captured["cmd"]
     assert isinstance(os_cmd, list)
     assert os_cmd[:5] == ["sudo", "-n", "-u", "agy2", "-H"]
+
+
+AGY_OK = CmdOutput(
+    exit_code=0,
+    stdout='{"status": "SUCCESS", "usage": {"total_tokens": 406}}',
+    stderr="",
+    duration_ms=1,
+)
+# Real `agy` 1.6.4 output for an agent it does not know
+AGY_UNKNOWN_AGENT = CmdOutput(
+    exit_code=1,
+    stdout='{"status":"ERROR","error":"unknown agent \\"wake-ping\\"","usage":{"total_tokens":0}}',
+    stderr='error: unknown agent "wake-ping" (available: )',
+    duration_ms=1,
+)
+
+
+def _run_agy_pings(
+    monkeypatch: pytest.MonkeyPatch, account: AccountConfig, outputs: list[CmdOutput]
+) -> tuple[PingResult, list[bool]]:
+    """Ping once with canned CLI outputs; also return which calls used the lean agent."""
+    lean_calls: list[bool] = []
+
+    def fake_run_cli(cmd: list[str], **kwargs: object) -> CmdOutput:
+        lean_calls.append("--agent" in cmd and cmd[cmd.index("--agent") + 1] == "wake-ping")
+        return outputs[len(lean_calls) - 1]
+
+    monkeypatch.setattr("wake.adapters.antigravity.run_cli", fake_run_cli)
+    return AntigravityAdapter().send_ping(account), lean_calls
+
+
+def test_agy_ping_uses_lean_agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    account = AccountConfig(id="agy", tool="antigravity", home=tmp_path, model_pool="gemini")
+    agent_file = tmp_path / ".gemini/config/agents/wake-ping.md"
+
+    result, lean_calls = _run_agy_pings(monkeypatch, account, [AGY_OK])
+    assert (result.ok, result.tokens_used, lean_calls) == (True, 406, [True])
+    assert agent_file.read_text(encoding="utf-8") == PING_AGENT_MARKDOWN
+    assert "excludeDefaultComponents: true" in PING_AGENT_MARKDOWN
+
+    # An outdated file from an earlier version is refreshed
+    agent_file.write_text("old", encoding="utf-8")
+    _run_agy_pings(monkeypatch, account, [AGY_OK])
+    assert agent_file.read_text(encoding="utf-8") == PING_AGENT_MARKDOWN
+
+
+def test_agy_ping_falls_back_when_lean_agent_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    account = AccountConfig(id="agy", tool="antigravity", home=tmp_path, model_pool="gemini")
+    result, lean_calls = _run_agy_pings(monkeypatch, account, [AGY_UNKNOWN_AGENT, AGY_OK])
+    assert result.ok is True
+    assert lean_calls == [True, False]
+
+
+@pytest.mark.parametrize(
+    "stderr", ["RESOURCE_EXHAUSTED (code 429): Individual quota reached.", "connection refused"]
+)
+def test_agy_ping_does_not_fall_back_on_quota_or_network_errors(
+    stderr: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    account = AccountConfig(id="agy", tool="antigravity", home=tmp_path, model_pool="gemini")
+    failure = CmdOutput(exit_code=3, stdout="", stderr=stderr, duration_ms=1)
+    result, lean_calls = _run_agy_pings(monkeypatch, account, [failure])
+    assert result.ok is False
+    assert lean_calls == [True]
+
+
+def test_agy_ping_uses_default_agent_when_file_cannot_be_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / ".gemini").write_text("not a directory", encoding="utf-8")
+    blocked = AccountConfig(id="agy", tool="antigravity", home=tmp_path, model_pool="gemini")
+    other_user = AccountConfig(id="agy2", tool="antigravity", os_user="agy2", model_pool="gemini")
+    for account in (blocked, other_user):
+        result, lean_calls = _run_agy_pings(monkeypatch, account, [AGY_OK])
+        assert (result.ok, lean_calls) == (True, [False])
 
 
 @pytest.mark.parametrize("method", ["check_auth", "read_limits", "send_ping"])
