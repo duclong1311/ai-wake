@@ -20,6 +20,8 @@ class AuthStatus:
     expires_at: datetime | None = None
     plan_tier: str | None = None
     error: str | None = None
+    # The CLI could not find out (offline, timeout, not installed), so this is not a sign-out
+    check_failed: bool = False
 
 
 @dataclass(slots=True)

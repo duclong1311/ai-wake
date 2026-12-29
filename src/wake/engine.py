@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import traceback
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -23,7 +24,6 @@ AlertKind = Literal[
 
 MAX_RETRIES = 5
 RETRY_INTERVAL = timedelta(minutes=5)
-RETRY_WINDOW = timedelta(minutes=30)
 NEAR_RESET_THRESHOLD = timedelta(minutes=10)
 WINDOW_DURATION = timedelta(hours=5)
 CLI_VERIFY_TOLERANCE = timedelta(minutes=20)
@@ -123,17 +123,28 @@ class WakeEngine:
         summary = TickSummary()
         accounts_by_id = {acc.id: acc for acc in self.config.accounts}
 
+        due_by_account: dict[str, list[SlotRecord]] = {}
         for slot in self.db.get_due_slots(utc_now):
-            account = accounts_by_id.get(slot.account_id)
+            due_by_account.setdefault(slot.account_id, []).append(slot)
+
+        for account_id, due_slots in due_by_account.items():
+            account = accounts_by_id.get(account_id)
             if account is None:
-                self.db.update_slot(
-                    slot.id, status="skipped", reason="unknown_account", now=utc_now
-                )
-                summary.skipped += 1
+                for slot in due_slots:
+                    self.db.update_slot(
+                        slot.id, status="skipped", reason="unknown_account", now=utc_now
+                    )
+                    summary.skipped += 1
                 continue
 
-            summary.evaluated_slots += 1
-            self._process_due_slot(account, slot, utc_now, summary)
+            summary.evaluated_slots += len(due_slots)
+            for slot in self._skip_missed_slots(account, due_slots, utc_now, summary):
+                if self.db.get_slot(slot.id) != slot:
+                    continue  # changed or deleted since the list was read, e.g. by another tick
+                try:
+                    self._process_due_slot(account, slot, utc_now, summary)
+                except Exception as exc:  # noqa: BLE001 - one broken account must not stop the others
+                    self._handle_slot_crash(account, slot, exc, utc_now, summary)
 
         # Evaluate weekly under-utilization warnings across all enabled accounts (incl. monitor_only)
         for account in self.config.accounts:
@@ -177,7 +188,10 @@ class WakeEngine:
                 if win is not None and win.resets_at is not None and win.resets_at > datetime.now(UTC):
                     until = win.resets_at.astimezone(self.config.timezone).strftime("%H:%M")
                     raise ManualPingRefused(f"{account.id} already has a window open until {until}.")
-                if not adapter.check_auth(account).logged_in:
+                auth = adapter.check_auth(account)
+                if auth.check_failed:
+                    raise ManualPingRefused(f"Could not check the login of {account.id}: {auth.error}")
+                if not auth.logged_in:
                     raise ManualPingRefused(f"{account.id} is signed out. Sign in with the official CLI.")
 
                 started_at = datetime.now(UTC)
@@ -204,7 +218,8 @@ class WakeEngine:
     ) -> WindowRecord | None:
         try:
             snapshots = adapter.read_limits(account)
-        except (OSError, RuntimeError, ValueError):
+        except Exception:  # noqa: BLE001 - quota is optional, carry on with what is stored
+            traceback.print_exc()
             snapshots = []
 
         for snap in snapshots:
@@ -249,11 +264,7 @@ class WakeEngine:
         local_now = utc_now.astimezone(self.config.timezone)
 
         # Step 1: Account disabled, monitor_only, or today is not a scheduled work day
-        if (
-            not account.enabled
-            or account.mode == "monitor_only"
-            or local_now.date().weekday() not in account.days
-        ):
+        if not self._is_scheduled_today(account, local_now):
             self.db.update_slot(
                 slot.id,
                 status="skipped",
@@ -264,20 +275,7 @@ class WakeEngine:
             summary.skipped += 1
             return
 
-        # Step 2: Delayed past catchup_minutes (e.g. machine just woke from sleep) -> skip & replan
-        if slot.retry_count == 0 and (utc_now - slot.planned_at) > timedelta(
-            minutes=account.catchup_minutes
-        ):
-            self.db.update_slot(
-                slot.id,
-                status="skipped",
-                reason="missed_catchup",
-                clear_next_retry=True,
-                now=utc_now,
-            )
-            summary.skipped += 1
-            self._replan_remaining_day(account, local_now, utc_now)
-            return
+        # Step 2, slots delayed past catchup_minutes, is done by `_skip_missed_slots`
 
         adapter = self.adapters.get(account.tool)
         if adapter is None:
@@ -355,6 +353,11 @@ class WakeEngine:
 
         # Step 5: Authentication check
         auth = adapter.check_auth(account)
+        if auth.check_failed:
+            self._retry_or_fail(
+                account, slot, auth.error or "login check failed", utc_now, summary
+            )
+            return
         if not auth.logged_in or (auth.expires_at is not None and auth.expires_at <= utc_now):
             self.db.update_slot(
                 slot.id,
@@ -437,27 +440,90 @@ class WakeEngine:
             summary.skipped += 1
             return
 
-        # Transient / network error -> retry up to 5 times within 30 minutes
+        self._retry_or_fail(
+            account, slot, ping.error_summary or "transient_error", utc_now, summary
+        )
+
+    @staticmethod
+    def _is_scheduled_today(account: AccountConfig, local_now: datetime) -> bool:
+        return (
+            account.enabled
+            and account.mode != "monitor_only"
+            and local_now.date().weekday() in account.days
+        )
+
+    def _skip_missed_slots(
+        self,
+        account: AccountConfig,
+        slots: list[SlotRecord],
+        utc_now: datetime,
+        summary: TickSummary,
+    ) -> list[SlotRecord]:
+        """Skip slots delayed past catchup_minutes (e.g. machine was asleep); return the others."""
+        local_now = utc_now.astimezone(self.config.timezone)
+        if not self._is_scheduled_today(account, local_now):
+            return slots
+
+        catchup = timedelta(minutes=account.catchup_minutes)
+        missed = [s for s in slots if utc_now - (s.next_retry_at or s.planned_at) > catchup]
+        for slot in missed:
+            self.db.update_slot(
+                slot.id,
+                status="skipped",
+                reason="missed_catchup",
+                clear_next_retry=True,
+                now=utc_now,
+            )
+            summary.skipped += 1
+
+        on_time = [s for s in slots if s not in missed]
+        # A slot that can still be sent keeps the rest of today's plan valid. Slots left over from
+        # an earlier day say nothing about today.
+        if not on_time and any(s.work_date == local_now.date().isoformat() for s in missed):
+            self._replan_remaining_day(account, local_now, utc_now)
+        return on_time
+
+    def _handle_slot_crash(
+        self,
+        account: AccountConfig,
+        slot: SlotRecord,
+        exc: Exception,
+        utc_now: datetime,
+        summary: TickSummary,
+    ) -> None:
+        traceback.print_exc()
+        current = self.db.get_slot(slot.id)
+        # Not pending: the crash came after the slot was settled, so do not ping again
+        if current is not None and current.status == "pending":
+            self._retry_or_fail(account, slot, f"{type(exc).__name__}: {exc}", utc_now, summary)
+
+    def _retry_or_fail(
+        self,
+        account: AccountConfig,
+        slot: SlotRecord,
+        error: str,
+        utc_now: datetime,
+        summary: TickSummary,
+    ) -> None:
+        """Try a slot again in 5 minutes, or give up on it after 5 retries."""
         new_retry = slot.retry_count + 1
-        next_try = utc_now + RETRY_INTERVAL
-        if new_retry <= MAX_RETRIES and (next_try - slot.planned_at) <= RETRY_WINDOW:
+        if new_retry <= MAX_RETRIES:
             self.db.update_slot(
                 slot.id,
                 status="pending",
                 retry_count=new_retry,
-                next_retry_at=next_try,
-                reason=f"retry_{new_retry}:{ping.error_summary or 'transient_error'}",
+                next_retry_at=utc_now + RETRY_INTERVAL,
+                reason=f"retry_{new_retry}:{error}",
                 now=utc_now,
             )
             summary.retried += 1
         else:
-            err = ping.error_summary or "max_retries_exceeded"
             self.db.update_slot(
                 slot.id,
                 status="failed",
                 retry_count=new_retry,
                 clear_next_retry=True,
-                reason=err,
+                reason=error,
                 now=utc_now,
             )
             summary.failed += 1
@@ -467,7 +533,7 @@ class WakeEngine:
                     kind="ping_failed",
                     account_id=account.id,
                     title=f"[Wake Failed] {account.id} gửi wake up thất bại",
-                    message=f"Không thể gửi wake up cho {account.id} sau {new_retry} lần thử: {err}",
+                    message=f"Không thể gửi wake up cho {account.id} sau {new_retry} lần thử: {error}",
                 ),
                 utc_now=utc_now,
             )

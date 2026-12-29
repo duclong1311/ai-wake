@@ -42,6 +42,7 @@ NETWORK_ERROR_KEYWORDS: tuple[str, ...] = (
     "502 bad gateway",
     "503 service unavailable",
     "504 gateway timeout",
+    "dial tcp",
 )
 
 
@@ -153,6 +154,12 @@ def classify_failure(out: CmdOutput) -> tuple[bool, bool, str]:
     is_net = any(kw in haystack for kw in NETWORK_ERROR_KEYWORDS)
     summary = _summarize_error(out.combined_text, fallback=f"exit_{out.exit_code}")
     return False, is_net, summary
+
+
+def failed_before_answering(out: CmdOutput) -> bool:
+    """True if a failed command never got to its answer, e.g. a login check while offline."""
+    is_rate, is_net, _ = classify_failure(out)
+    return out.binary_missing or is_rate or is_net
 
 
 def _summarize_error(text: str, *, fallback: str) -> str:

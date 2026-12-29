@@ -415,6 +415,12 @@ def _cmd_install_claude_hooks(config_override: str | None, *, force: bool = Fals
         return 0
     for r in results:
         print(f"  - {r.account_id:<22} {r.status:<16} ({r.settings_path})")
+    if any(r.status == "invalid_json" for r in results):
+        print(
+            "Files marked invalid_json were left unchanged: fix their JSON, then run this again.",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 

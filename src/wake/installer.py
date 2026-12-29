@@ -34,7 +34,7 @@ fi
 class HookInstallResult:
     account_id: str
     settings_path: Path
-    status: str  # "installed" | "updated" | "already_present"
+    status: str  # "installed" | "updated" | "already_present" | "invalid_json"
 
 
 def ensure_statusline_script(state_dir: Path) -> Path:
@@ -68,10 +68,13 @@ def install_claude_hooks(
         if settings_file.is_file():
             try:
                 loaded = json.loads(settings_file.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    existing = loaded
-            except json.JSONDecodeError:
-                existing = {}
+            except ValueError:  # invalid JSON or not UTF-8
+                loaded = None
+            if not isinstance(loaded, dict):
+                # Writing our own file here would throw away the user's settings
+                results.append(HookInstallResult(acc.id, settings_file, "invalid_json"))
+                continue
+            existing = loaded
 
         desired_cmd = f'"{script_path}" {acc.id}'
         desired_block = {"type": "command", "command": desired_cmd}
@@ -90,6 +93,8 @@ def install_claude_hooks(
 
         tmp_file = settings_file.with_suffix(".json.tmp")
         tmp_file.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
+        if settings_file.exists():
+            shutil.copymode(settings_file, tmp_file)
         tmp_file.replace(settings_file)
         results.append(HookInstallResult(acc.id, settings_file, action))
 

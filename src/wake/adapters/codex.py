@@ -17,6 +17,7 @@ from wake.adapters.base import (
 from wake.adapters.runner import (
     build_clean_env,
     classify_failure,
+    failed_before_answering,
     parse_timestamp,
     run_cli,
 )
@@ -51,7 +52,9 @@ class CodexAdapter:
     def check_auth(self, account: AccountConfig) -> AuthStatus:
         env = self._env_for(account)
         if "/" not in self.binary and shutil.which(self.binary, path=env.get("PATH")) is None:
-            return AuthStatus(logged_in=False, error=f"binary_not_found:{self.binary}")
+            return AuthStatus(
+                logged_in=False, error=f"binary_not_found:{self.binary}", check_failed=True
+            )
 
         out = run_cli([self.binary, "login", "status"], env=env, timeout_sec=15.0)
         if out.exit_code == 0 and "not logged in" not in out.combined_text.lower():
@@ -66,6 +69,7 @@ class CodexAdapter:
         return AuthStatus(
             logged_in=False,
             error=out.combined_text[:160] or "not_logged_in",
+            check_failed=failed_before_answering(out),
         )
 
     def read_limits(

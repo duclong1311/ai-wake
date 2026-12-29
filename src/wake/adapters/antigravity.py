@@ -17,6 +17,7 @@ from wake.adapters.base import (
 from wake.adapters.runner import (
     build_clean_env,
     classify_failure,
+    failed_before_answering,
     parse_timestamp,
     run_cli,
 )
@@ -89,13 +90,12 @@ class AntigravityAdapter:
     def check_auth(self, account: AccountConfig) -> AuthStatus:
         cmd, env = self._prepare_invocation(account, ["login", "--status"])
         out = run_cli(cmd, env=env, timeout_sec=15.0)
-        if out.binary_missing:
-            return AuthStatus(logged_in=False, error=out.stderr)
         if out.exit_code == 0:
             return AuthStatus(logged_in=True, auth_method="google")
         return AuthStatus(
             logged_in=False,
             error=_auth_error_text(out.combined_text) or f"exit_{out.exit_code}",
+            check_failed=failed_before_answering(out),
         )
 
     def read_limits(
@@ -213,11 +213,9 @@ def parse_agy_usage_json(
     if not isinstance(payload, dict):
         return []
 
-    groups = (
-        payload.get("command", {}).get("data", {}).get("groups")
-        if isinstance(payload.get("command"), dict)
-        else None
-    )
+    command = payload.get("command")
+    data = command.get("data") if isinstance(command, dict) else None
+    groups = data.get("groups") if isinstance(data, dict) else None
     if not isinstance(groups, list):
         return []
 
