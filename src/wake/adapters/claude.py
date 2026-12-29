@@ -17,6 +17,7 @@ from wake.adapters.base import (
 from wake.adapters.runner import (
     build_clean_env,
     classify_failure,
+    failed_before_answering,
     parse_timestamp,
     run_cli,
 )
@@ -53,9 +54,6 @@ class ClaudeAdapter:
     def check_auth(self, account: AccountConfig) -> AuthStatus:
         env = self._env_for(account)
         out = run_cli([self.binary, "auth", "status"], env=env, timeout_sec=15.0)
-        if out.binary_missing:
-            return AuthStatus(logged_in=False, error=out.stderr)
-
         try:
             payload = json.loads(out.stdout)
         except json.JSONDecodeError:
@@ -63,6 +61,7 @@ class ClaudeAdapter:
             return AuthStatus(
                 logged_in=is_ok,
                 error=None if is_ok else (out.combined_text[:160] or f"exit_{out.exit_code}"),
+                check_failed=not is_ok and failed_before_answering(out),
             )
 
         logged_in = bool(payload.get("loggedIn", False))

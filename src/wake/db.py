@@ -255,6 +255,11 @@ class StateDB:
             ).fetchall()
         return [self._row_to_slot(r) for r in rows]
 
+    def get_slot(self, slot_id: int) -> SlotRecord | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM slots WHERE id = ?", (slot_id,)).fetchone()
+        return self._row_to_slot(row) if row else None
+
     def replace_pending_slots(
         self,
         *,

@@ -67,7 +67,7 @@ Before sending any wake ping, `wake tick` checks in strict order:
 3. **Active 5h Window Check:** Skips if a 5h window is already open (or reschedules to `resets_at + 1m` if `< 10m` left).
 4. **Weekly Floor Guard:** Pauses wake-ups and alerts Telegram when weekly remaining drops below `weekly_floor_percent` (default `15%`).
 5. **Zero-Token Auth Check:** Verifies login validity (and warns 48h *before* session expiry when `loginExpiresAt` is available).
-6. **Per-Account Lock & Minimal Ping:** Acquires non-blocking `filelock`, strips pay-as-you-go API key env vars (`ANTHROPIC_API_KEY`, `CODEX_API_KEY`), sends a one-line prompt (`Reply only: OK`), verifies the new 5h window, and retries transient network errors up to 5 times within 30 minutes.
+6. **Per-Account Lock & Minimal Ping:** Acquires non-blocking `filelock`, strips pay-as-you-go API key env vars (`ANTHROPIC_API_KEY`, `CODEX_API_KEY`), sends a one-line prompt (`Reply only: OK`), verifies the new 5h window, and retries transient errors (including a login check that fails because the network is not up yet) up to 5 times, 5 minutes apart.
 
 ---
 
